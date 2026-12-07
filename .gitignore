@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build output (npm run build). Remove this line if flatmapvuer will install
+# flatmap-chat straight from git, which needs dist/ in the repository.
+dist/
+
+# Vite caches and the harness build
+.vite/
+harness/dist/
+*.tsbuildinfo
+
+# Test and eval output
+coverage/
+eval/results*/
+eval/*.out.jsonl
+
+# Logs
+*.log
+npm-debug.log*
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
