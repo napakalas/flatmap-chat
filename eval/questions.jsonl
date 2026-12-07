@@ -1,0 +1,42 @@
+{"q":"which neurons innervate the bladder","intent":"populations_terminating_in","slots":{"loc":"UBERON:0001255"}}
+{"q":"what innervates the urinary bladder","intent":"populations_terminating_in","slots":{"loc":"UBERON:0001255"}}
+{"q":"neurons terminating in the neck of urinary bladder","intent":"populations_terminating_in","slots":{"loc":"UBERON:0001258"}}
+{"q":"parasympathetic innervation of the urinary bladder","intent":"populations_terminating_in","slots":{"loc":"UBERON:0001255","phen":"phen:parasympathetic"}}
+{"q":"which neurons project to the celiac ganglion","intent":"populations_terminating_in","slots":{"loc":"UBERON:0002262"}}
+{"q":"neurons with soma in the pelvic ganglion","intent":"populations_soma_in","slots":{"loc":"UBERON:0016508"}}
+{"q":"what cell bodies are in the pelvic ganglion","intent":"populations_soma_in","slots":{"loc":"UBERON:0016508"}}
+{"q":"which neurons originate in T5","intent":"populations_soma_in","slots":{"loc":"UBERON:0006453"}}
+{"q":"sympathetic neurons with cell bodies in T5","intent":"populations_soma_in","slots":{"loc":"UBERON:0006453","phen":"phen:sympathetic"}}
+{"q":"which neurons travel through the bladder nerve","intent":"populations_via","slots":{"loc":"ILX:0793559"}}
+{"q":"what passes through the facial nerve","intent":"populations_via","slots":{"loc":"UBERON:0001647"}}
+{"q":"what connects the pelvic ganglion to the urinary bladder","intent":"connections_between","slots":{"loc":"UBERON:0016508","locB":"UBERON:0001255"}}
+{"q":"connections between T5 and the celiac ganglion","intent":"connections_between","slots":{"loc":"UBERON:0006453","locB":"UBERON:0002262"}}
+{"q":"neurons related to the urinary bladder","intent":"populations_involving","slots":{"loc":"UBERON:0001255"}}
+{"q":"which nerves project to the urinary bladder","intent":"nerves_to_location","slots":{"loc":"UBERON:0001255"}}
+{"q":"what might be affected by damage to the pelvic ganglion","intent":"perturbation","slots":{"loc":"UBERON:0016508"}}
+{"q":"where is the celiac ganglion","intent":"where_is","slots":{"loc":"UBERON:0002262"}}
+{"q":"tell me about keast 1","intent":"describe_population","slots":{"pop":"ilxtr:neuron-type-keast-1"}}
+{"q":"describe gastint 2","intent":"describe_population","slots":{"pop":"gastint:2"}}
+{"q":"where is the soma of keast 1","intent":"soma_of","slots":{"pop":"ilxtr:neuron-type-keast-1"}}
+{"q":"what does keast 1 innervate","intent":"terminals_of","slots":{"pop":"ilxtr:neuron-type-keast-1"}}
+{"q":"what route does gastint 1 take","intent":"route_of","slots":{"pop":"gastint:1"}}
+{"q":"which nerves does keast 2 travel in","intent":"nerves_of_population","slots":{"pop":"ilxtr:neuron-type-keast-2"}}
+{"q":"what does gastint 2 connect to","intent":"forward_connections","slots":{"pop":"gastint:2"}}
+{"q":"which neurons are downstream of gastint 2","intent":"forward_connections","slots":{"pop":"gastint:2"}}
+{"q":"which populations share a nerve with keast 1","intent":"shared_nerves","slots":{"pop":"ilxtr:neuron-type-keast-1"}}
+{"q":"is gastint 2 drawn exactly","intent":"drawn_approximately","slots":{"pop":"gastint:2"}}
+{"q":"who curated keast 1","intent":"expert_for","slots":{"pop":"ilxtr:neuron-type-keast-1"}}
+{"q":"what is the evidence for keast 1","intent":"evidence_for","slots":{"pop":"ilxtr:neuron-type-keast-1"}}
+{"q":"show all sympathetic preganglionic neurons","intent":"populations_by_phenotype","slots":{"phen":"phen:sym-pre"}}
+{"q":"list sensory neurons","intent":"populations_by_phenotype","slots":{"phen":"phen:sensory"}}
+{"q":"show me the myenteric neurons","intent":"populations_by_phenotype","slots":{"phen":"phen:enteric"}}
+{"q":"which post-ganglionic parasympathetic neurons are on the map","intent":"populations_by_phenotype","slots":{"phen":"phen:para-post"}}
+{"q":"how many neurons are on this map","intent":"count_all","slots":{}}
+{"q":"how many neurons involve the urinary bladder","intent":"count_at_location","slots":{"loc":"UBERON:0001255"}}
+{"q":"which populations are supported by PMID:2571623","intent":"populations_by_evidence","slots":{"evidence":"PMID:2571623"}}
+{"q":"which cell types are in the dorsal root ganglion","intent":"cells_at_location","slots":{"loc":"UBERON:0000044"}}
+{"q":"which cell types make up pain2 6","intent":"cells_of_population","slots":{"pop":"pain2:6"}}
+{"q":"tell me about DRG CGRP-gamma","intent":"describe_cell","slots":{"cell":"npokb:1066"}}
+{"q":"where is DRG CGRP-gamma located","intent":"cell_locations","slots":{"cell":"npokb:1066"}}
+{"q":"which neuron populations does DRG CGRP-gamma belong to","intent":"populations_of_cell","slots":{"cell":"npokb:1066"}}
+{"q":"curator notes for keast 1","intent":"curator_notes","slots":{"pop":"ilxtr:neuron-type-keast-1"}}
