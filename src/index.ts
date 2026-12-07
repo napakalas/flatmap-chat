@@ -1,0 +1,11 @@
+export { FlatmapChat, type ChatOptions } from './chat.ts';
+export { MapIndex, loadMapIndex, loadCellSites, shortName, type MapIndexData, type TermInfo, type CellSite } from './mapindex.ts';
+export { Lexicon, normalize } from './lexicon.ts';
+export { Router, type Embedder } from './router.ts';
+export { Executor, HttpCompetencyClient, competencyRows, type CompetencyClient } from './executor.ts';
+export { Session, type SessionState } from './session.ts';
+export { PHENOTYPES, SPECIES } from './vocabulary.ts';
+export { starterQuestions, followUps, HELP_TOPICS, type QuestionGroup } from './guidance.ts';
+export { detectLLM } from './llm/detect.ts';
+export type { LLMAdapter } from './llm/adapter.ts';
+export type * from './types.ts';

@@ -1,0 +1,523 @@
+// FlatmapChat: the orchestrator used by flatmapvuer. All map knowledge comes from
+// flatmap-server competency queries with source_id = the open map's UUID.
+//
+//   open map  -> query 42: names of every term of the map -> lexicon
+//   question  -> link names (query 41 for names the lexicon lacks) -> follow-ups -> route
+//             -> (LLM tie-break) -> competency query -> template answer + highlight
+
+import type { Answer, Catalog, Intent, LexiconEntry, LinkResult, Mention, RouteCandidate, Row } from './types.ts';
+import { SLOT_ACCEPTS } from './types.ts';
+import { Lexicon, normalize, editDistance } from './lexicon.ts';
+import { Router, type Embedder } from './router.ts';
+import { Executor, type CompetencyClient } from './executor.ts';
+import { buildAnswer } from './answers.ts';
+import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, shortName, termsFromRows, type MapIndexData, type TermKind } from './mapindex.ts';
+import { Session, type SessionState } from './session.ts';
+import { SPECIES, sameSpecies } from './vocabulary.ts';
+import type { LLMAdapter } from './llm/adapter.ts';
+
+export interface ChatOptions {
+  competency: CompetencyClient;   // flatmap-server competency queries
+  mapUuid: string;                // the open map; competency source_id
+  taxon?: string;                 // the map's species (index.json `taxon`), e.g. NCBITaxon:10114
+  catalog: Catalog;
+  mapIndex?: MapIndexData;        // cached query 42 result (e.g. sessionStorage) to skip the request
+  llm?: LLMAdapter | null;        // from detectLLM(); null = rules only
+  embedder?: Embedder;            // optional, e.g. transformers.js MiniLM
+  phraseWithLLM?: boolean;        // let the LLM reword template answers
+  session?: SessionState;         // restore from sessionStorage
+  /** Called when the user names another species; the host may open that species' map. */
+  onSpeciesRequest?: (taxon: string, label: string) => void;
+  /**
+   * An intent with a fallback runs both at once; the fallback answers when the primary
+   * query finds nothing or hasn't answered within this many ms (default 3000).
+   */
+  fallbackAfterMs?: number;
+  /** Stop waiting for a competency query after this many ms and say so (default 8000). */
+  queryTimeoutMs?: number;
+}
+
+const MAX_MULTI = 25;
+const FALLBACK_AFTER_MS = 3000;
+const TIMED_OUT = Symbol('timed out');
+const QUERY_TIMEOUT_MS = 8000;
+const SEARCH_TIMEOUT_MS = 4000;
+const CELL_POPULATIONS_TIMEOUT_MS = 30000;   // background request, nothing waits on it
+
+/** A competency query that didn't answer in time. */
+export class QueryTimeoutError extends Error {
+  readonly ms: number;
+  constructor(ms: number) { super(`no answer within ${Math.round(ms / 1000)} s`); this.name = 'QueryTimeoutError'; this.ms = ms; }
+}
+
+/** Rejects with QueryTimeoutError (and aborts the request) when `run` takes longer than `ms`. */
+function withTimeout<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = run(ac.signal);
+  work.catch(() => undefined);
+  const limit = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new QueryTimeoutError(ms)); ac.abort(); }, ms); });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+const MIN_SCORE = 0.5;
+const KIND_TYPE: Record<TermKind, LexiconEntry['type']> = {
+  'neuron population': 'Population', 'cell precision': 'Cell', nerve: 'Nerve', attribute: 'Attribute', anatomical: 'Location',
+};
+const EVIDENCE_RE = /\b(PMID:\s?\d+|https?:\/\/(?:dx\.)?doi\.org\/\S+|doi:\s?10\.\d{4,}\/\S+|10\.\d{4,}\/[^\s,;]+)/gi;
+const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'to', 'from', 'and', 'or', 'with', 'by', 'for', 'is', 'are', 'what', 'which',
+  'where', 'who', 'how', 'many', 'do', 'doe', 'does', 'that', 'this', 'there', 'their', 'they', 'them', 'it', 'its', 'me', 'show', 'list',
+  'tell', 'about', 'neuron', 'population', 'map', 'all', 'any', 'some', 'can', 'could', 'might', 'please', 'find', 'also', 'only']);
+
+export class FlatmapChat {
+  readonly index: MapIndex;
+  readonly lexicon: Lexicon;
+  readonly router: Router;
+  readonly session: Session;
+  private executor: Executor;
+  private opts: ChatOptions;
+  private cueWords: Set<string>;
+  private questionWords: string[];
+  llm: LLMAdapter | null;
+
+  private constructor(opts: ChatOptions, data: MapIndexData) {
+    this.opts = opts;
+    this.index = new MapIndex(data);
+    this.lexicon = new Lexicon(this.index.lexiconEntries());
+    this.router = new Router(opts.catalog, opts.embedder);
+    this.executor = new Executor(opts.competency, { sourceId: opts.mapUuid, taxon: opts.taxon });
+    this.session = opts.session ? Session.fromJSON(opts.session) : new Session(opts.mapUuid, opts.taxon ?? '');
+    this.llm = opts.llm ?? null;
+    this.cueWords = new Set(opts.catalog.intents.flatMap((i) => [...i.cues, ...i.examples]).flatMap((c) => normalize(c.replace(/\{\w+\}/g, ' '))));
+    this.questionWords = [...new Set([...this.cueWords, ...STOP])].filter((w) => w.length >= 4 && !/\d/.test(w));
+  }
+
+  /** Loads the map's names (query 42) unless a cached copy is given. */
+  static async create(opts: ChatOptions): Promise<FlatmapChat> {
+    const data = opts.mapIndex ?? await loadMapIndex(opts.competency, opts.mapUuid);
+    const chat = new FlatmapChat(opts, data);
+    // where the cell types are: fetched in the background, needed only for cell questions
+    // and suggestions; the first question waits for it (it is usually done by then)
+    chat.cellSitesReady = chat.loadCellSites();
+    // which populations share nodes with cell types: a larger request (~2 s), needed only for
+    // cell questions about a population, so nothing waits for it except those
+    chat.cellPopulationsReady = chat.cellSitesReady.then(() => chat.loadCellPopulations());
+    if (opts.embedder) await chat.router.warmUp();
+    return chat;
+  }
+
+  /** Resolves once the cell sites are known (or could not be loaded). */
+  cellSitesReady: Promise<void> = Promise.resolve();
+  /** Resolves once the populations sharing nodes with cell types are known (or could not be loaded). */
+  cellPopulationsReady: Promise<void> = Promise.resolve();
+
+  private async loadCellPopulations(): Promise<void> {
+    if (this.index.data.cellPopulations || !this.index.hasCells()) return;
+    try {
+      this.index.data.cellPopulations = await withTimeout(CELL_POPULATIONS_TIMEOUT_MS,
+        (signal) => loadCellPopulations(this.opts.competency, this.index, signal));
+    } catch { /* unknown: population cell questions go to the server as before */ }
+  }
+
+  private async loadCellSites(): Promise<void> {
+    if (this.index.data.cellSites || !this.index.hasCells()) return;
+    try {
+      this.index.data.cellSites = await withTimeout(this.opts.queryTimeoutMs ?? QUERY_TIMEOUT_MS,
+        (signal) => loadCellSites(this.opts.competency, this.index, signal));
+    } catch { /* unknown: suggestions fall back to not offering cell questions by place */ }
+  }
+
+  setLLM(llm: LLMAdapter | null): void { this.llm = llm; }
+
+  async ask(query: string): Promise<Answer> {
+    const fixed = this.correctQuestionWords(query);
+    const answer = await this.answer(fixed.query);
+    if (fixed.changes.length) {
+      answer.interpretation = [...fixed.changes.map(([from, to]) => ({ label: 'Read as', value: `${from} → ${to}` })), ...(answer.interpretation ?? [])];
+    }
+    this.session.record(query, answer);
+    return answer;
+  }
+
+  private runIntent(intent: Intent, slots: Record<string, string>): Promise<Row[]> {
+    if (intent.executor.kind === 'local') return this.executor.run(intent, slots);
+    return withTimeout(this.opts.queryTimeoutMs ?? QUERY_TIMEOUT_MS, (signal) => this.executor.run(intent, slots, signal));
+  }
+
+  /**
+   * Typos in question words ("populatio", "inervate", "exprss"): a word that is neither part
+   * of a recognised name, a word of any name on the map, nor a known question word is replaced
+   * by the one question word it is closest to. Names have their own typo matching in the lexicon,
+   * which runs first, so a misspelled name is never turned into a question word.
+   */
+  private correctQuestionWords(query: string): { query: string; changes: [string, string][] } {
+    const link = this.lexicon.link(query);
+    const covered = new Set(link.mentions.flatMap((m) => Array.from({ length: m.end - m.start }, (_, i) => m.start + i)));
+    const loose = new Set(link.tokens.filter((_, i) => !covered.has(i)));
+    const changes: [string, string][] = [];
+    const out = query.replace(/[A-Za-z]{4,}/g, (word) => {
+      const t = normalize(word)[0];
+      if (!t || t.length < 4 || !loose.has(t) || this.isKnownWord(t)) return word;
+      const max = t.length >= 8 ? 2 : 1;
+      const prefix = (w: string) => { let n = 0; while (n < w.length && w[n] === t[n]) n++; return n; };
+      let best: string | undefined, bestD = max + 1, tie = false;
+      for (const w of this.questionWords) {
+        if (w[0] !== t[0]) continue;                       // typos rarely change the first letter
+        // 4-letter words are only corrected to function words ("wich" -> which), never to a
+        // word that changes the question ("node" must not become "note")
+        if (t.length < 5 && !STOP.has(w)) continue;
+        const d = editDistance(t, w, max);
+        if (d > max) continue;
+        if (d < bestD) { best = w; bestD = d; tie = false; continue; }
+        if (d > bestD) continue;
+        // equally close. Two function words read the same to the router: take the longer
+        // (a dropped letter, "wich" -> which). Otherwise the one sharing the longer beginning
+        // ("terminat" -> terminate, not terminal); if that doesn't decide, leave the word alone.
+        if (STOP.has(w) && STOP.has(best!)) { if (w.length > best!.length) best = w; }
+        else if (prefix(w) > prefix(best!)) { best = w; tie = false; }
+        else if (prefix(w) === prefix(best!)) tie = true;
+      }
+      if (!best || tie) return word;
+      changes.push([word, best]);
+      return best;
+    });
+    return { query: out, changes };
+  }
+
+  private isKnownWord(t: string): boolean {
+    return this.cueWords.has(t) || STOP.has(t) || this.lexicon.hasWord(t) || this.session.isSessionWord(t);
+  }
+
+  private link(query: string): LinkResult {
+    const link = this.lexicon.link(query);
+    // Evidence IDs are recognised by pattern (PMID:…, DOIs)
+    for (const m of query.matchAll(EVIDENCE_RE)) {
+      const id = m[1].replace(/\s+/g, '').replace(/^doi:/i, '');
+      link.mentions.push({ span: id, start: link.tokens.length, end: link.tokens.length, fuzzy: false,
+        candidates: [{ iri: id, type: 'Evidence', label: id, name: id, isPreferred: true, onMap: true }] });
+    }
+    return link;
+  }
+
+  /**
+   * Words of the question that are neither recognised names, stop words nor cue words:
+   * look them up with query 41 (search by name) and add what it finds to the lexicon.
+   * Returns the terms found, so an ambiguous name can be offered as choices.
+   */
+  private async searchUnknownNames(link: LinkResult): Promise<{ span: string; terms: LexiconEntry[] } | undefined> {
+    const covered = new Set(link.mentions.flatMap((m) => Array.from({ length: m.end - m.start }, (_, i) => m.start + i)));
+    let best: string[] = [], run: string[] = [];
+    link.tokens.forEach((t, i) => {
+      const content = !covered.has(i) && !STOP.has(t) && !this.cueWords.has(t) && t.length >= 3;
+      if (content) run.push(t); else { if (run.join(' ').length > best.join(' ').length) best = run; run = []; }
+    });
+    if (run.join(' ').length > best.join(' ').length) best = run;
+    const span = best.join(' ');
+    if (span.length < 4) return undefined;
+    let rows;
+    try { rows = await withTimeout(SEARCH_TIMEOUT_MS, (signal) => this.opts.competency.run('41', { name: [span], source_id: this.opts.mapUuid }, signal)); } catch { return undefined; }
+    if (!rows.length) return undefined;
+    // Best matches: a name equal to the text; else the shortest labels containing it as whole
+    // words ("bladder" -> "urinary bladder", not "neck of urinary bladder" or a population)
+    const exact = rows.filter((r) => normalize(r.matched_name ?? '').join(' ') === span);
+    const words = (s?: string) => ` ${normalize(s ?? '').join(' ')} `;
+    // (the head noun is last in English names: "urinary bladder" is a bladder, "bladder nerve" a nerve)
+    const inLabel = rows.filter((r) => r.kind !== 'neuron population' && words(r.label).includes(` ${span} `));
+    const headed = inLabel.filter((r) => words(r.label).endsWith(` ${span} `));
+    const pool = headed.length ? headed : inLabel;
+    const len = (r: { label?: string }) => normalize(r.label ?? '').join(' ').length;
+    const shortest = Math.min(...pool.map(len));
+    const pick = exact.length ? exact : pool.length ? pool.filter((r) => len(r) === shortest) : rows;
+    const terms = termsFromRows(pick);
+    const seen = new Set<string>();
+    const entries: LexiconEntry[] = [];
+    for (const t of terms) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      entries.push({ iri: t.id, type: KIND_TYPE[t.kind] ?? 'Location', label: t.label, name: span, isPreferred: false, onMap: true });
+    }
+    if (entries.length === 1 || exact.length) for (const e of entries) this.lexicon.add(e);   // remember for the session
+    return { span, terms: entries };
+  }
+
+  private async answer(query: string): Promise<Answer> {
+    await this.cellSitesReady;
+    let link = this.link(query);
+    const sig = this.session.analyse(link);
+    const focus = this.session.state.focus;
+
+    // 1. Names the lexicon doesn't know: search by name (query 41)
+    const found = await this.searchUnknownNames(link);
+    if (found) {
+      const distinct = [...new Map(found.terms.map((t) => [t.iri, t])).values()];
+      if (distinct.length === 1 || this.lexicon.lookup(normalize(found.span).join(' '))) link = this.link(query);
+      else if (distinct.length > 1 && !link.mentions.length) {
+        return {
+          text: `Which "${found.span}" do you mean?`,
+          choices: distinct.slice(0, 5).map((t) => ({ label: t.label, query: query.replace(new RegExp(found.span.split(' ').join('\\W+'), 'i'), t.label) })),
+        };
+      }
+    }
+
+    // 2. Species: the map's own species is just context; another one is either the subject
+    //    of a species question (query 16) or a request to open that species' map.
+    link = { ...link, mentions: link.mentions.filter((m) => !(m.candidates[0].type === 'Species' && sameSpecies(m.candidates[0].iri, this.opts.taxon))) };
+    const sp = link.mentions.find((m) => m.candidates[0].type === 'Species');
+    if (sp) {
+      const r = await this.router.route(link);
+      if (!r.candidates[0] || !Object.values(r.candidates[0].intent.slots).some((s) => s.type === 'Species')) {
+        const c = sp.candidates[0];
+        this.opts.onSpeciesRequest?.(c.iri, c.label);
+        return { text: `This map is for ${this.index.labelOf(this.opts.taxon ?? '') || 'another species'}. Open the ${c.label} map to ask about ${c.label}.`,
+                 interpretation: [{ label: 'Species', value: c.label, iri: c.iri }] };
+      }
+    }
+
+    // 3. Ambiguous name -> ask, one button per meaning
+    const amb = link.mentions.find(isAmbiguous);
+    if (amb) {
+      const opts = amb.candidates.filter((c) => c.type === amb.candidates[0].type).slice(0, 4);
+      return { text: `Which "${amb.span}" do you mean?`, choices: opts.map((c) => ({ label: c.label, query: replaceSpan(link, amb, c.label) })) };
+    }
+
+    // 4. Map selection fills "this / selected"
+    const mentions: Mention[] = [...link.mentions];
+    const sel = this.session.state.mapSelection[0];
+    if (sig.deictic && sel && !mentions.some((m) => SLOT_ACCEPTS[sel.type].includes(m.candidates[0].type))) {
+      mentions.push({ span: 'selection', start: link.tokens.length, end: link.tokens.length, fuzzy: false,
+        candidates: [{ iri: sel.iri, type: sel.type, label: this.index.labelOf(sel.iri), name: 'selection', isPreferred: true, onMap: true }] });
+    }
+    const L: LinkResult = { ...link, mentions };
+    const types = mentions.map((m) => m.candidates[0].type);
+    const lastIntent = focus.intentId ? this.router.intent(focus.intentId) : undefined;
+
+    // 5. Follow-ups (rules; the same with or without an LLM)
+    if (lastIntent) {
+      // a phenotype on its own refines the last question ("only the sympathetic ones");
+      // with cue words of its own ("show all sympathetic neurons") it is a new question
+      if (types.length && types.every((t) => t === 'Phenotype') && lastIntent.slots.phen && (sig.followStart || !hasCue(L, this.router))) {
+        return this.execute(lastIntent, { ...focus.slots, phen: mentions[0].candidates[0].iri }, 'followup');
+      }
+      if ((sig.followStart || (sig.short && !hasCue(L, this.router))) && mentions.length === 1) {
+        const t = types[0];
+        const slot = Object.entries(lastIntent.slots).find(([, s]) => SLOT_ACCEPTS[s.type].includes(t));
+        if (slot) return this.execute(lastIntent, { ...focus.slots, [slot[0]]: mentions[0].candidates[0].iri }, 'followup');
+      }
+    }
+
+    // 6. Route
+    const route = await this.router.route(L);
+    const cands = route.candidates;
+
+    // pronoun -> previous results ("where are their somas?", "what do they express?")
+    const prevIds = focus.resultIds ?? [];
+    const prevType = focus.resultType ?? 'Population';
+    const prevSlot = prevType === 'Cell' ? 'cell' : 'pop';
+    if (sig.pronoun && prevIds.length && !types.includes(prevType)) {
+      const refRoute = await this.router.route(L, { [prevSlot]: prevIds[0] });
+      const refCand = refRoute.candidates.find((c) => c.intent.slots[prevSlot]?.type === prevType);
+      if (refCand && (!cands.length || refCand.score >= cands[0].score - 0.5)) {
+        return this.executeMany(refCand.intent, prevIds.slice(0, MAX_MULTI), prevSlot);
+      }
+      if (cands.length && cands[0].intent.answer === 'populations') {
+        return this.execute(cands[0].intent, cands[0].slots, route.via, prevIds);
+      }
+    }
+
+    if (!cands.length || cands[0].score < MIN_SCORE) return this.fallback(L);
+    // A name with no question words ("bladder", "keast 1", "Calca"): every question type that
+    // takes it scores the same, so don't guess one: give an overview and offer the specific questions.
+    if (mentions.length === 1 && !cands[0].cueHits && !sig.pronoun && !sig.followStart) return this.fallback(L);
+
+    // 7. Not confident: LLM tie-break among the top 3, else offer the alternatives
+    let chosen: RouteCandidate = cands[0];
+    let via = route.via as string;
+    if (!route.confident && cands.length > 1 && this.llm) {
+      const top = cands.slice(0, 3);
+      const id = await this.llm.chooseIntent(query, top.map((c) => ({ id: c.intent.id, description: this.describe(c) })));
+      const pick = top.find((c) => c.intent.id === id);
+      if (pick) { chosen = pick; via = 'llm'; }
+    }
+    const ans = await this.execute(chosen.intent, chosen.slots, via);
+    if (!route.confident && via !== 'llm' && cands.length > 1)
+      ans.choices = cands.slice(1, 3).map((c) => ({ label: this.describe(c), query: this.describe(c) }));
+    return ans;
+  }
+
+  private async execute(intent: Intent, slots: Record<string, string>, via: string, restrictTo?: string[]): Promise<Answer> {
+    const fb = intent.fallback ? this.router.intent(intent.fallback) : undefined;
+    if (fb) return this.executeWithFallback(intent, fb, slots, via, restrictTo);
+    // no cell types share nodes with this population: answer (and name some that do) without asking the server
+    if (intent.id === 'cells_of_population' && slots.pop) {
+      await this.cellPopulationsReady;
+      if (slots.pop.split(' ; ').every((p) => this.index.hasCellsInPopulation(p) === false))
+        return this.answerFrom(intent, slots, [], 'known cell populations', restrictTo);
+    }
+    // no cell types are recorded at this place: answer (and say where they are) without asking the server
+    if (intent.id === 'cells_at_location' && slots.loc && slots.loc.split(' ; ').every((l) => this.index.hasCellsAt(l) === false)) {
+      return this.answerFrom(intent, slots, [], 'known cell sites', restrictTo);
+    }
+    let rows;
+    try {
+      rows = await this.runIntent(intent, slots);
+    } catch (err) {
+      return this.errorAnswer(intent, slots, via, err);
+    }
+    return this.answerFrom(intent, slots, rows, via, restrictTo);
+  }
+
+  /**
+   * Primary and fallback queries run at once (e.g. query 5 can take tens of seconds and
+   * often finds nothing). The primary's rows are used when they arrive in time and aren't
+   * empty; otherwise the fallback answers.
+   */
+  private async executeWithFallback(intent: Intent, fb: Intent, slots: Record<string, string>, via: string, restrictTo?: string[]): Promise<Answer> {
+    const primary = this.runIntent(intent, slots);
+    const fallback = this.runIntent(fb, slots);
+    primary.catch(() => undefined);    // whichever is not used must not raise an unhandled rejection
+    fallback.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<typeof TIMED_OUT>((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), this.opts.fallbackAfterMs ?? FALLBACK_AFTER_MS); });
+    let first: Awaited<typeof primary> | typeof TIMED_OUT | undefined;
+    try {
+      first = await Promise.race([primary, timeout]);
+    } catch {
+      first = undefined;                 // the primary failed: try the fallback
+    } finally {
+      clearTimeout(timer);
+    }
+    if (first !== TIMED_OUT && first && first.length) return this.answerFrom(intent, slots, first, via, restrictTo);
+    try {
+      return this.answerFrom(fb, slots, await fallback, `${via}, fallback`, restrictTo);
+    } catch (err) {
+      return this.errorAnswer(fb, slots, via, err);
+    }
+  }
+
+  private errorAnswer(intent: Intent, slots: Record<string, string>, via: string, err: unknown): Answer {
+    if (err instanceof QueryTimeoutError) {
+      const choices = this.overviewChoices(slots, intent.id).slice(0, 3);
+      return { text: `The map server didn't answer within ${Math.round(err.ms / 1000)} s, so I stopped waiting. This kind of question can be slow on the server.`
+                 + (choices.length ? ' You could try:' : ''),
+               choices: choices.length ? choices : undefined, intentId: intent.id, slots,
+               interpretation: [{ label: 'Intent', value: intent.id.replace(/_/g, ' ') }, { label: 'via', value: via }] };
+    }
+    return { text: `I couldn't get that from the map server: ${(err as Error).message}`, intentId: intent.id, slots,
+             interpretation: [{ label: 'Intent', value: intent.id.replace(/_/g, ' ') }, { label: 'via', value: via }] };
+  }
+
+  private async answerFrom(intent: Intent, slots: Record<string, string>, rows: Row[], via: string, restrictTo?: string[]): Promise<Answer> {
+    if (restrictTo) { const keep = new Set(restrictTo); rows = rows.filter((r) => r.path_id && keep.has(r.path_id)); }
+    const ans = buildAnswer(this.index, intent, slots, rows);
+    ans.interpretation?.push({ label: 'via', value: via });
+    if (this.llm && this.opts.phraseWithLLM && rows.length) {
+      try { ans.text = await this.llm.phrase(this.session.state.turns.at(-1)?.query ?? '', ans.text); } catch { /* keep template */ }
+    }
+    return ans;
+  }
+
+  private async executeMany(intent: Intent, ids: string[], slot = 'pop'): Promise<Answer> {
+    // Most competency queries take several IDs: one request for all previous results
+    if (!intent.single && intent.executor.kind === 'competency') {
+      const ans = await this.execute(intent, { [slot]: ids.join(' ; ') }, 'followup');
+      ans.interpretation = [{ label: 'Intent', value: intent.id.replace(/_/g, ' ') }, { label: 'applied to', value: `${ids.length} previous results` }];
+      return ans;
+    }
+    const parts: Answer[] = [];
+    for (const p of ids) parts.push(await this.execute(intent, { [slot]: p }, 'followup'));
+    const resultIds = [...new Set(parts.flatMap((a) => a.resultIds ?? []))];
+    return {
+      intentId: intent.id,
+      slots: { [slot]: ids[0] },
+      resultType: parts.find((a) => a.resultType)?.resultType,
+      text: parts.map((a) => a.text).join('\n'),
+      resultIds,
+      highlight: {
+        populations: [...new Set(parts.flatMap((a) => a.highlight?.populations ?? []))],
+        terms: [...new Set(parts.flatMap((a) => a.highlight?.terms ?? []))],
+      },
+      interpretation: [{ label: 'Intent', value: intent.id.replace(/_/g, ' ') }, { label: 'applied to', value: `${ids.length} previous results` }],
+    };
+  }
+
+  /** Nothing routed: do something useful with what was recognised. */
+  private async fallback(link: LinkResult): Promise<Answer> {
+    const m = link.mentions[0];
+    const byType: Record<string, string> = { Population: 'describe_population', Location: 'populations_involving', Nerve: 'populations_via',
+      Phenotype: 'populations_by_phenotype', Cell: 'describe_cell', Attribute: 'cells_with_attribute', Evidence: 'populations_by_evidence' };
+    if (m && byType[m.candidates[0].type]) {
+      const it = this.router.intent(byType[m.candidates[0].type])!;
+      const slot = Object.keys(it.slots)[0];
+      const c = m.candidates[0];
+      const iri = c.type === 'Attribute' ? [...new Set(m.candidates.filter((x) => x.type === 'Attribute').map((x) => x.iri))].join(' ; ') : c.iri;
+      const ans = await this.execute(it, { [slot]: iri }, 'overview');
+      // an overview is a starting point: offer the specific questions about this name
+      if (!ans.choices?.length) {
+        const more = this.overviewChoices({ [slot]: c.iri }, it.id);
+        if (more.length) ans.choices = more;
+      }
+      return ans;
+    }
+    // "neuron populations", "neurons": nothing named, so summarise what the map has
+    if (!m && link.tokens.some((t) => t === 'neuron' || t === 'population')) {
+      const ans = await this.execute(this.router.intent('count_all')!, {}, 'overview');
+      ans.choices = [
+        { label: 'Show all sympathetic preganglionic neurons', query: 'show all sympathetic preganglionic neurons' },
+        { label: 'Which neurons innervate the bladder?', query: 'which neurons innervate the bladder' },
+      ];
+      return ans;
+    }
+    return {
+      text: `I couldn't match that to anything on this map. Try one of these:`,
+      choices: [
+        { label: 'How many neurons are on this map?', query: 'how many neurons are on this map' },
+        { label: 'Which neurons innervate the bladder?', query: 'which neurons innervate the bladder' },
+        { label: 'Show sympathetic preganglionic neurons', query: 'show sympathetic preganglionic neurons' },
+      ],
+    };
+  }
+
+  /** Specific questions about the name in `slots` (skipping the one just asked). */
+  private overviewChoices(slots: Record<string, string>, askedIntent?: string): { label: string; query: string }[] {
+    const first = (v?: string) => v?.split(' ; ')[0];
+    const out: [string, string][] = [];   // [intent id, question]
+    const loc = first(slots.loc), pop = first(slots.pop);
+    if (loc && this.index.get(loc)) {
+      const name = this.index.labelOf(loc);
+      out.push(['populations_involving', `Which neurons are related to the ${name}?`],
+               ['populations_terminating_in', `Which neurons innervate the ${name}?`],
+               ['populations_soma_in', `Which neurons have their soma in the ${name}?`],
+               ['nerves_to_location', `Which nerves project to the ${name}?`]);
+      if (this.index.hasCellsAt(loc)) out.push(['cells_at_location', `Which cell types are in the ${name}?`]);
+    } else if (pop && this.index.get(pop)) {
+      const name = this.index.get(pop)!.kind === 'neuron population' ? shortName(pop) : this.index.labelOf(pop);
+      out.push(['describe_population', `Tell me about ${name}`], ['terminals_of', `What does ${name} innervate?`],
+               ['nerves_of_population', `Which nerves does ${name} travel in?`]);
+      if (this.index.hasCellsInPopulation(pop)) out.push(['cells_of_population', `Which cell types make up ${name}?`]);
+    }
+    return out.filter(([id]) => id !== askedIntent).map(([, q]) => ({ label: q, query: q }));
+  }
+
+  private describe(c: RouteCandidate): string {
+    const ex = c.intent.examples[0] ?? c.intent.id;
+    const labels = Object.values(c.slots).map((id) => this.index.labelOf(id.split(' ; ')[0]));
+    let i = 0;
+    return ex.replace(/\{\w+\}/g, () => labels[i++] ?? '…');
+  }
+}
+
+function isAmbiguous(m: Mention): boolean {
+  const [a, b] = m.candidates;
+  return !!b && a.type !== 'Species' && a.type !== 'Attribute' && a.iri !== b.iri && a.type === b.type
+    && a.onMap === b.onMap && a.isPreferred === b.isPreferred;
+}
+
+function replaceSpan(link: LinkResult, m: Mention, label: string): string {
+  return [...link.tokens.slice(0, m.start), label, ...link.tokens.slice(m.end)].join(' ');
+}
+
+function hasCue(link: LinkResult, router: Router): boolean {
+  const raw = ' ' + link.tokens.join(' ') + ' ';
+  return router.catalog.intents.some((it) => it.cues.some((c) => c.length > 3 && raw.includes(' ' + c + ' ')));
+}
+
+export { SPECIES };

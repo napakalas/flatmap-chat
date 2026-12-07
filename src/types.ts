@@ -1,0 +1,109 @@
+// Shared types for flatmap-chat.
+
+/**
+ * Entity types the linker can produce. Nerve is a kind of Location. All IDs are the
+ * CURIEs competency queries use (UBERON:0001255, ilxtr:neuron-type-keast-1, npokb:982,
+ * TEMPIND:Atf3, NCBITaxon:9606); phenotypes use the chat's own `phen:` concepts.
+ * Evidence (PMID:…, DOI) is recognised by pattern, not by name.
+ */
+export type EntityType = 'Population' | 'Location' | 'Nerve' | 'Phenotype' | 'Species' | 'Set' | 'Cell' | 'Attribute' | 'Evidence';
+
+/** Slot type compatibility: a slot of type key accepts entities of these types. */
+export const SLOT_ACCEPTS: Record<EntityType, EntityType[]> = {
+  Population: ['Population'],
+  Location: ['Location', 'Nerve'],
+  Nerve: ['Nerve'],
+  Phenotype: ['Phenotype'],
+  Species: ['Species'],
+  Set: ['Set'],
+  Cell: ['Cell'],
+  Attribute: ['Attribute'],
+  Evidence: ['Evidence'],
+};
+
+export interface LexiconEntry {
+  iri: string;
+  type: EntityType;
+  label: string;        // preferred label, for display
+  name: string;         // the surface form that was indexed (label, synonym, abbreviation)
+  isPreferred: boolean; // name === preferred label
+  onMap: boolean;       // drawn on / used by the current map
+  /** Short abbreviations (DRG, SCG, gV, 10n) only match with the same letter case. */
+  caseSensitive?: boolean;
+}
+
+export interface Mention {
+  span: string;          // normalized surface text
+  start: number;         // token offsets in the normalized query
+  end: number;
+  candidates: LexiconEntry[]; // ranked, best first
+  fuzzy: boolean;
+}
+
+export interface LinkResult {
+  tokens: string[];
+  mentions: Mention[];
+  masked: string;        // e.g. "which neurons innervate the {LOCATION}"
+}
+
+export interface SlotSpec { type: EntityType; required: boolean; }
+
+export interface Intent {
+  id: string;
+  slots: Record<string, SlotSpec>;
+  cues: string[];
+  examples: string[];
+  executor:
+    /**
+     * params: slot name -> competency parameter id; fixed: parameter -> value ("$taxon" = the
+     * map's species). source_id (the map UUID) is always added.
+     */
+    | { kind: 'competency'; queryId: string; params?: Record<string, string>; fixed?: Record<string, string | string[]> }
+    /** answered from the map index alone (phenotype lists, counts, highlighting) */
+    | { kind: 'local' }
+    /** several competency queries; the neuron populations (path_id) found by all of them */
+    | { kind: 'intersect'; parts: { queryId: string; params?: Record<string, string>; fixed?: Record<string, string | string[]> }[] };
+  answer: string;
+  fallback?: string;
+  /** For population_nodes answers: what the nodes are (soma, terminals, route). */
+  role?: string;
+  /** For population lists from a query about one population: leave that population out. */
+  exclude_self?: boolean;
+  /** The query takes one ID only: follow-ups over several results run it once per ID. */
+  single?: boolean;
+}
+
+export interface Catalog { version: number; intents: Intent[]; }
+
+export interface RouteCandidate {
+  intent: Intent;
+  score: number;
+  slots: Record<string, string>;    // slot name -> IRI
+  missing: string[];                // required slots not filled
+  cueHits?: number;                 // cue words of the intent found in the question
+}
+
+export interface RouteResult {
+  candidates: RouteCandidate[];     // ranked
+  confident: boolean;
+  via: 'rules' | 'embeddings' | 'llm' | 'followup';
+}
+
+export type Row = Record<string, string | undefined>;
+
+export interface Answer {
+  text: string;
+  intentId?: string;
+  slots?: Record<string, string>;
+  rows?: Row[];
+  /** For the map viewer: neuron populations (path IDs) and anatomical terms to highlight. */
+  highlight?: { populations: string[]; terms: string[] };
+  /** Shown as editable chips: what the system understood. */
+  interpretation?: { label: string; value: string; iri?: string }[];
+  /** When ambiguous: choices to show as buttons. Each choice is a full query to resend. */
+  choices?: { label: string; query: string }[];
+  /** IDs of the populations or cells in the answer, for follow-ups ("those", "they"). */
+  resultIds?: string[];
+  /** What resultIds are; default Population. */
+  resultType?: 'Population' | 'Cell';
+}

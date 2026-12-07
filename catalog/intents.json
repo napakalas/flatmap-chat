@@ -1,0 +1,1244 @@
+{
+  "$comment": "flatmap-chat intents over flatmap-server competency queries (source_id = the open map UUID is always added). Slot values are CURIEs from the name index (query 42); unknown names are looked up with query 41.",
+  "version": 2,
+  "intents": [
+    {
+      "id": "describe_population",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "describe",
+        "what is",
+        "tell me about",
+        "about",
+        "details",
+        "info",
+        "overview"
+      ],
+      "examples": [
+        "tell me about {POPULATION}",
+        "describe {POPULATION}",
+        "what is {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "43",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "describe_population"
+    },
+    {
+      "id": "soma_of",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "soma",
+        "somata",
+        "cell body",
+        "cell bodies",
+        "origin",
+        "originate",
+        "arise",
+        "start"
+      ],
+      "examples": [
+        "where is the soma of {POPULATION}",
+        "where does {POPULATION} originate",
+        "where are their somas"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "43",
+        "params": {
+          "pop": "path_id"
+        },
+        "fixed": {
+          "type_id": [
+            "ilxtr:hasSomaLocatedIn"
+          ]
+        }
+      },
+      "answer": "population_nodes",
+      "role": "soma"
+    },
+    {
+      "id": "terminals_of",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "terminal",
+        "terminals",
+        "terminate",
+        "innervate",
+        "target",
+        "project",
+        "end",
+        "supply",
+        "terminating",
+        "terminates",
+        "innervating",
+        "projecting"
+      ],
+      "examples": [
+        "what does {POPULATION} innervate",
+        "where does {POPULATION} terminate",
+        "where do they project"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "43",
+        "params": {
+          "pop": "path_id"
+        },
+        "fixed": {
+          "type_id": [
+            "ilxtr:hasAxonPresynapticElementIn",
+            "ilxtr:hasAxonSensorySubcellularElementIn"
+          ]
+        }
+      },
+      "answer": "population_nodes",
+      "role": "terminals"
+    },
+    {
+      "id": "route_of",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "route",
+        "path",
+        "axon",
+        "axons",
+        "pass",
+        "travel",
+        "course",
+        "run",
+        "via"
+      ],
+      "examples": [
+        "what route does {POPULATION} take",
+        "where do the axons of {POPULATION} run",
+        "path of {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "43",
+        "params": {
+          "pop": "path_id"
+        },
+        "fixed": {
+          "type_id": [
+            "ilxtr:hasAxonLocatedIn",
+            "UBERON:0001021"
+          ]
+        }
+      },
+      "answer": "population_nodes",
+      "role": "route"
+    },
+    {
+      "id": "nerves_of_population",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "nerve",
+        "nerves"
+      ],
+      "examples": [
+        "which nerves does {POPULATION} travel in",
+        "nerves of {POPULATION}",
+        "which nerves are they in"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "11",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "nerves",
+      "single": true
+    },
+    {
+      "id": "forward_connections",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "forward",
+        "next",
+        "downstream",
+        "upstream",
+        "synapse onto",
+        "connects to",
+        "connect to",
+        "previous",
+        "backward"
+      ],
+      "examples": [
+        "what does {POPULATION} connect to",
+        "downstream of {POPULATION}",
+        "forward connections of {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "26",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "forward"
+    },
+    {
+      "id": "shared_nerves",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "share",
+        "shared",
+        "share a nerve",
+        "share nerve",
+        "same nerve",
+        "common nerve",
+        "nerve in common"
+      ],
+      "examples": [
+        "which populations share a nerve with {POPULATION}",
+        "populations in the same nerve as {POPULATION}",
+        "which populations share a nerve with {POPULATION}",
+        "populations sharing nerves with {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "22",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "populations",
+      "exclude_self": true,
+      "single": true
+    },
+    {
+      "id": "shared_edges",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "share",
+        "shared",
+        "overlap",
+        "overlapping",
+        "same route",
+        "same path",
+        "common route",
+        "share part",
+        "edge",
+        "edges"
+      ],
+      "examples": [
+        "which populations share part of the route of {POPULATION}",
+        "which populations overlap with {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "23",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "populations",
+      "exclude_self": true,
+      "single": true
+    },
+    {
+      "id": "drawn_approximately",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "approximate",
+        "approximately",
+        "accurate",
+        "exact",
+        "exactly",
+        "drawn",
+        "mapped",
+        "mapping",
+        "shown as",
+        "sckan node"
+      ],
+      "examples": [
+        "how accurately is {POPULATION} drawn",
+        "which locations of {POPULATION} are approximate",
+        "is {POPULATION} drawn exactly"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "27",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "mapping"
+    },
+    {
+      "id": "expert_for",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "expert",
+        "experts",
+        "curator",
+        "curated",
+        "consultant"
+      ],
+      "examples": [
+        "who curated {POPULATION}",
+        "expert for {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "28",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "experts"
+    },
+    {
+      "id": "evidence_for",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "evidence",
+        "reference",
+        "references",
+        "paper",
+        "papers",
+        "literature",
+        "citation",
+        "publication"
+      ],
+      "examples": [
+        "what is the evidence for {POPULATION}",
+        "references for {POPULATION}",
+        "papers about {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "4",
+        "params": {
+          "pop": "path_id"
+        },
+        "fixed": {
+          "taxon_id": "$taxon"
+        }
+      },
+      "answer": "evidence",
+      "single": true
+    },
+    {
+      "id": "curator_notes",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "curator note",
+        "note",
+        "notes",
+        "comment",
+        "comments",
+        "remark"
+      ],
+      "examples": [
+        "curator notes for {POPULATION}",
+        "did curators comment on {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "38",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "notes"
+    },
+    {
+      "id": "populations_soma_in",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        },
+        "phen": {
+          "type": "Phenotype",
+          "required": false
+        }
+      },
+      "cues": [
+        "soma",
+        "somata",
+        "cell body",
+        "cell bodies",
+        "originate",
+        "origin",
+        "arise",
+        "located",
+        "originating",
+        "arising"
+      ],
+      "examples": [
+        "which neurons have their soma in {LOCATION}",
+        "neurons originating in {LOCATION}",
+        "{PHENOTYPE} neurons with cell bodies in {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "43",
+        "params": {
+          "loc": "feature_id"
+        },
+        "fixed": {
+          "type_id": [
+            "ilxtr:hasSomaLocatedIn"
+          ]
+        }
+      },
+      "answer": "populations"
+    },
+    {
+      "id": "populations_terminating_in",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        },
+        "phen": {
+          "type": "Phenotype",
+          "required": false
+        }
+      },
+      "cues": [
+        "innervate",
+        "innervates",
+        "innervation",
+        "terminate",
+        "terminal",
+        "target",
+        "project to",
+        "supply",
+        "end in",
+        "terminating",
+        "terminates",
+        "innervating",
+        "projecting",
+        "targeting",
+        "supplying",
+        "ending"
+      ],
+      "examples": [
+        "which neurons innervate the {LOCATION}",
+        "what innervates {LOCATION}",
+        "{PHENOTYPE} innervation of {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "43",
+        "params": {
+          "loc": "feature_id"
+        },
+        "fixed": {
+          "type_id": [
+            "ilxtr:hasAxonPresynapticElementIn",
+            "ilxtr:hasAxonSensorySubcellularElementIn"
+          ]
+        }
+      },
+      "answer": "populations"
+    },
+    {
+      "id": "populations_via",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        },
+        "phen": {
+          "type": "Phenotype",
+          "required": false
+        }
+      },
+      "cues": [
+        "via",
+        "through",
+        "pass",
+        "passes",
+        "travel",
+        "run",
+        "carried",
+        "axon",
+        "axons"
+      ],
+      "examples": [
+        "which neurons travel through the {LOCATION}",
+        "what passes through {LOCATION}",
+        "neurons with axons in {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "43",
+        "params": {
+          "loc": "feature_id"
+        },
+        "fixed": {
+          "type_id": [
+            "ilxtr:hasAxonLocatedIn",
+            "UBERON:0001021"
+          ]
+        }
+      },
+      "answer": "populations"
+    },
+    {
+      "id": "populations_involving",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        },
+        "phen": {
+          "type": "Phenotype",
+          "required": false
+        }
+      },
+      "cues": [
+        "involve",
+        "involving",
+        "related",
+        "associated",
+        "relevant",
+        "neurons in",
+        "populations in"
+      ],
+      "examples": [
+        "neurons related to {LOCATION}",
+        "which populations involve {LOCATION}",
+        "show {PHENOTYPE} neurons of {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "29",
+        "params": {
+          "loc": "feature_id"
+        }
+      },
+      "answer": "populations"
+    },
+    {
+      "id": "connections_between",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        },
+        "locB": {
+          "type": "Location",
+          "required": true
+        },
+        "phen": {
+          "type": "Phenotype",
+          "required": false
+        }
+      },
+      "cues": [
+        "between",
+        "connect",
+        "connects",
+        "connection",
+        "connections",
+        "from",
+        "link"
+      ],
+      "examples": [
+        "what connects {LOCATION} to {LOCATION}",
+        "neurons from {LOCATION} to {LOCATION}",
+        "{PHENOTYPE} connections between {LOCATION} and {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "5",
+        "params": {
+          "loc": "feature_id_0",
+          "locB": "feature_id_1"
+        }
+      },
+      "answer": "connections",
+      "fallback": "populations_from_to"
+    },
+    {
+      "id": "populations_from_to",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        },
+        "locB": {
+          "type": "Location",
+          "required": true
+        },
+        "phen": {
+          "type": "Phenotype",
+          "required": false
+        }
+      },
+      "cues": [],
+      "examples": [],
+      "executor": {
+        "kind": "intersect",
+        "parts": [
+          {
+            "queryId": "43",
+            "params": {
+              "loc": "feature_id"
+            },
+            "fixed": {
+              "type_id": [
+                "ilxtr:hasSomaLocatedIn"
+              ]
+            }
+          },
+          {
+            "queryId": "43",
+            "params": {
+              "locB": "feature_id"
+            },
+            "fixed": {
+              "type_id": [
+                "ilxtr:hasAxonPresynapticElementIn",
+                "ilxtr:hasAxonSensorySubcellularElementIn"
+              ]
+            }
+          }
+        ]
+      },
+      "answer": "populations",
+      "$comment": "used when query 5 finds nothing: soma in the first location and terminals in the second (children included)"
+    },
+    {
+      "id": "route_through",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        },
+        "via": {
+          "type": "Location",
+          "required": true
+        },
+        "locB": {
+          "type": "Location",
+          "required": true
+        }
+      },
+      "cues": [
+        "from",
+        "via",
+        "through",
+        "to"
+      ],
+      "examples": [
+        "neurons from {LOCATION} via {LOCATION} to {LOCATION}",
+        "what goes from {LOCATION} through {LOCATION} to {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "25",
+        "params": {
+          "loc": "source_feature_id",
+          "via": "via_feature_id",
+          "locB": "dest_feature_id"
+        }
+      },
+      "answer": "populations"
+    },
+    {
+      "id": "nerves_to_location",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        }
+      },
+      "cues": [
+        "nerve",
+        "nerves"
+      ],
+      "examples": [
+        "which nerves project to {LOCATION}",
+        "what nerves supply {LOCATION}",
+        "nerves of {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "10",
+        "params": {
+          "loc": "feature_id"
+        }
+      },
+      "answer": "nerves"
+    },
+    {
+      "id": "perturbation",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        }
+      },
+      "cues": [
+        "perturb",
+        "perturbation",
+        "damage",
+        "damaged",
+        "lesion",
+        "injury",
+        "injure",
+        "affected",
+        "affect",
+        "block",
+        "ablation",
+        "cut",
+        "stimulate",
+        "stimulation"
+      ],
+      "examples": [
+        "what might be affected by damage to {LOCATION}",
+        "what could a lesion of {LOCATION} affect",
+        "effect of stimulating {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "20",
+        "params": {
+          "loc": "feature_id"
+        }
+      },
+      "answer": "nodes"
+    },
+    {
+      "id": "where_is",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        }
+      },
+      "cues": [
+        "where",
+        "find",
+        "locate",
+        "show me",
+        "highlight",
+        "zoom"
+      ],
+      "examples": [
+        "where is the {LOCATION}",
+        "show me {LOCATION}",
+        "highlight {LOCATION}"
+      ],
+      "executor": {
+        "kind": "local"
+      },
+      "answer": "highlight"
+    },
+    {
+      "id": "populations_by_phenotype",
+      "slots": {
+        "phen": {
+          "type": "Phenotype",
+          "required": true
+        }
+      },
+      "cues": [
+        "list",
+        "show",
+        "all",
+        "which"
+      ],
+      "examples": [
+        "show all {PHENOTYPE} neurons",
+        "list {PHENOTYPE} populations",
+        "which {PHENOTYPE} neurons are on the map"
+      ],
+      "executor": {
+        "kind": "local"
+      },
+      "answer": "phenotype_list"
+    },
+    {
+      "id": "count_all",
+      "slots": {
+        "phen": {
+          "type": "Phenotype",
+          "required": false
+        }
+      },
+      "cues": [
+        "how many",
+        "count",
+        "number of",
+        "summary",
+        "statistics",
+        "overview",
+        "breakdown"
+      ],
+      "examples": [
+        "how many neurons are on this map",
+        "give me a breakdown of neuron types",
+        "how many neurons by type",
+        "how many {PHENOTYPE} neurons are there"
+      ],
+      "executor": {
+        "kind": "local"
+      },
+      "answer": "counts"
+    },
+    {
+      "id": "count_at_location",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        }
+      },
+      "cues": [
+        "how many",
+        "count",
+        "number of",
+        "summary",
+        "statistics",
+        "breakdown"
+      ],
+      "examples": [
+        "how many neurons involve {LOCATION}",
+        "summary of neurons in {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "29",
+        "params": {
+          "loc": "feature_id"
+        }
+      },
+      "answer": "counts"
+    },
+    {
+      "id": "populations_by_evidence",
+      "slots": {
+        "evidence": {
+          "type": "Evidence",
+          "required": true
+        }
+      },
+      "cues": [
+        "evidence",
+        "paper",
+        "supported",
+        "reference",
+        "cite",
+        "cited"
+      ],
+      "examples": [
+        "which populations are supported by {EVIDENCE}",
+        "what does {EVIDENCE} support"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "3",
+        "params": {
+          "evidence": "evidence_id"
+        }
+      },
+      "answer": "populations"
+    },
+    {
+      "id": "species_differences",
+      "slots": {
+        "species": {
+          "type": "Species",
+          "required": true
+        }
+      },
+      "cues": [
+        "differ",
+        "differs",
+        "difference",
+        "differences",
+        "only in",
+        "unique",
+        "specific to",
+        "compare",
+        "comparison"
+      ],
+      "examples": [
+        "which populations differ in {SPECIES}",
+        "differences in neuron populations for {SPECIES}",
+        "populations only in {SPECIES}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "16",
+        "params": {
+          "species": "taxon_id"
+        }
+      },
+      "answer": "species_diff"
+    },
+    {
+      "id": "cells_of_population",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        }
+      },
+      "cues": [
+        "cell type",
+        "cell types",
+        "cells",
+        "cell precision",
+        "cell precisions",
+        "make up",
+        "made of",
+        "composed",
+        "consist",
+        "neuron precision",
+        "neuron precisions",
+        "precision",
+        "precisions",
+        "marker",
+        "markers",
+        "molecular",
+        "molecular markers",
+        "genes"
+      ],
+      "examples": [
+        "which cell types make up {POPULATION}",
+        "what cells belong to {POPULATION}",
+        "which cell types could they be",
+        "what are the neuron precisions of {POPULATION}",
+        "what are the molecular markers of {POPULATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "36",
+        "params": {
+          "pop": "path_id"
+        }
+      },
+      "answer": "cell_list"
+    },
+    {
+      "id": "populations_of_cell",
+      "slots": {
+        "cell": {
+          "type": "Cell",
+          "required": true
+        }
+      },
+      "cues": [
+        "population",
+        "populations",
+        "pathway",
+        "pathways",
+        "connectivity",
+        "belong",
+        "part of",
+        "neuron population"
+      ],
+      "examples": [
+        "which neuron populations does {CELL} belong to",
+        "what connectivity is known for {CELL}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "37",
+        "params": {
+          "cell": "cell_id"
+        }
+      },
+      "answer": "populations"
+    },
+    {
+      "id": "describe_cell",
+      "slots": {
+        "cell": {
+          "type": "Cell",
+          "required": true
+        }
+      },
+      "cues": [
+        "describe",
+        "what is",
+        "tell me about",
+        "about",
+        "details",
+        "species",
+        "sex",
+        "reference"
+      ],
+      "examples": [
+        "what is {CELL}",
+        "tell me about {CELL}",
+        "describe {CELL}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "33",
+        "params": {
+          "cell": "cell_id"
+        }
+      },
+      "answer": "cell_properties"
+    },
+    {
+      "id": "cell_locations",
+      "slots": {
+        "cell": {
+          "type": "Cell",
+          "required": true
+        }
+      },
+      "cues": [
+        "where",
+        "located",
+        "location",
+        "locations",
+        "soma",
+        "found",
+        "terminal"
+      ],
+      "examples": [
+        "where is {CELL} located",
+        "where are the somas of {CELL}",
+        "locations of {CELL}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "35",
+        "params": {
+          "cell": "cell_id"
+        }
+      },
+      "answer": "cell_locations"
+    },
+    {
+      "id": "cells_at_location",
+      "slots": {
+        "loc": {
+          "type": "Location",
+          "required": true
+        }
+      },
+      "cues": [
+        "cell type",
+        "cell types",
+        "cells",
+        "cell precision",
+        "cell precisions",
+        "neuron precision",
+        "neuron precisions",
+        "precision",
+        "precisions"
+      ],
+      "examples": [
+        "which cell types are in the {LOCATION}",
+        "what cells are found in {LOCATION}",
+        "which neuron precisions are in the {LOCATION}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "35",
+        "params": {
+          "loc": "feature_id"
+        }
+      },
+      "answer": "cell_list"
+    },
+    {
+      "id": "cell_attributes",
+      "slots": {
+        "cell": {
+          "type": "Cell",
+          "required": true
+        }
+      },
+      "cues": [
+        "express",
+        "expresses",
+        "expression",
+        "gene",
+        "genes",
+        "marker",
+        "markers",
+        "attribute",
+        "attributes",
+        "characteristic"
+      ],
+      "examples": [
+        "what does {CELL} express",
+        "which genes does {CELL} express",
+        "markers of {CELL}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "34",
+        "params": {
+          "cell": "cell_id"
+        }
+      },
+      "answer": "attribute_list"
+    },
+    {
+      "id": "cells_with_attribute",
+      "slots": {
+        "attr": {
+          "type": "Attribute",
+          "required": true
+        }
+      },
+      "cues": [
+        "express",
+        "expressing",
+        "expression",
+        "cell",
+        "cells",
+        "cell type",
+        "cell types",
+        "positive",
+        "neuron precision",
+        "neuron precisions",
+        "precision",
+        "precisions"
+      ],
+      "examples": [
+        "which cells express {ATTRIBUTE}",
+        "cell types expressing {ATTRIBUTE}",
+        "{ATTRIBUTE} positive cells"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "34",
+        "params": {
+          "attr": "feature_id"
+        }
+      },
+      "answer": "cell_list"
+    },
+    {
+      "id": "cells_all",
+      "slots": {},
+      "cues": [
+        "cell type",
+        "cell types",
+        "cells",
+        "cell precision",
+        "cell precisions",
+        "neuron precision",
+        "neuron precisions",
+        "precisions",
+        "how many",
+        "list",
+        "all",
+        "studies",
+        "datasets"
+      ],
+      "examples": [
+        "list all cell types",
+        "how many cell precisions are there",
+        "which neuron precisions are available",
+        "what cell types does this map know"
+      ],
+      "executor": {
+        "kind": "local"
+      },
+      "answer": "cell_overview"
+    },
+    {
+      "id": "curator_notes_cell",
+      "slots": {
+        "cell": {
+          "type": "Cell",
+          "required": true
+        }
+      },
+      "cues": [
+        "curator note",
+        "note",
+        "notes",
+        "comment",
+        "comments",
+        "remark"
+      ],
+      "examples": [
+        "curator notes for {CELL}",
+        "did curators comment on {CELL}"
+      ],
+      "executor": {
+        "kind": "competency",
+        "queryId": "38",
+        "params": {
+          "cell": "path_id"
+        }
+      },
+      "answer": "notes"
+    }
+  ]
+}
