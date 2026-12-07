@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>flatmap-chat harness</title>
+    <style>
+      body { margin: 0; font-family: sans-serif; background: #e5e7eb; }
+      #wrap { display: flex; gap: 16px; padding: 16px; height: calc(100vh - 32px); box-sizing: border-box; }
+      #panel { width: 380px; height: 100%; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,.2); background: #fff; }
+      #side { flex: 1; font-size: 12px; overflow: auto; }
+      #side button { margin: 2px; }
+      pre { white-space: pre-wrap; background: #fff; padding: 8px; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <div id="panel"><div id="app" style="height:100%"></div></div>
+      <div id="side">
+        <div>Stand-in for flatmapvuer: <code>?server=http://localhost:8000&amp;uuid=&lt;map&gt;&amp;taxon=NCBITaxon:9823</code></div>
+        <div id="maps"></div>
+        <div>Simulate a map click: <button id="click-keast">keast 1</button><button id="click-pg">pelvic ganglion</button></div>
+        <h4>Viewer calls</h4>
+        <pre id="log"></pre>
+      </div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
