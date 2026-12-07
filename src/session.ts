@@ -1,5 +1,5 @@
 // Conversation state owned by the app (not by any LLM). Works identically with
-// or without WebLLM / Chrome AI. Persist with toJSON()/fromJSON() per map.
+// or without a language model. Persist with toJSON()/fromJSON() per map.
 
 import type { Answer, LinkResult } from './types.ts';
 

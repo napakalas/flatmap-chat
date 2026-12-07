@@ -13,7 +13,7 @@ export default defineConfig({
     },
     cssCodeSplit: false,
     rollupOptions: {
-      external: ['vue', /^@mlc-ai\/web-llm/],
+      external: ['vue'],
       output: {
         assetFileNames: (info) => (info.name?.endsWith('.css') ? 'style.css' : 'assets/[name][extname]'),
       },

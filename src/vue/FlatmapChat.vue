@@ -94,7 +94,6 @@ import { computed, nextTick, ref, shallowRef } from 'vue';
 import { FlatmapChat } from '../chat.ts';
 import { HttpCompetencyClient } from '../executor.ts';
 import { starterQuestions, followUps, HELP_TOPICS, type QuestionGroup } from '../guidance.ts';
-import { detectLLM } from '../llm/detect.ts';
 import type { MapIndexData } from '../mapindex.ts';
 import type { Answer, Catalog } from '../types.ts';
 import catalogJson from '../../catalog/intents.json';
@@ -102,13 +101,11 @@ import catalogJson from '../../catalog/intents.json';
 const props = withDefaults(defineProps<{
   /** flatmap-server base URL, the same as flatmapvuer's flatmapAPI */
   flatmapAPI: string;
-  /** allow downloading a WebLLM model (about 1 GB) when Chrome's built-in AI is not available */
-  allowWebLLM?: boolean;
   /** ms after which a slow query's fallback answers (see ChatOptions.fallbackAfterMs) */
   fallbackAfterMs?: number;
   /** ms after which the chat stops waiting for a query and says so (see ChatOptions.queryTimeoutMs) */
   queryTimeoutMs?: number;
-}>(), { allowWebLLM: false, fallbackAfterMs: 3000, queryTimeoutMs: 8000 });
+}>(), { fallbackAfterMs: 3000, queryTimeoutMs: 8000 });
 
 const emit = defineEmits<{
   (e: 'answer', v: Answer): void;
@@ -209,7 +206,6 @@ async function load(m: MapState) {
       if (active.value === m && !messages.value.length) starters.value = starterQuestions(m.chat.index);
     });
     m.chat.cellPopulationsReady.then(() => { if (m.chat) store.set(indexKey, m.chat.index.data); });
-    detectLLM({ allowWebLLM: props.allowWebLLM }).then((llm) => m.chat?.setLLM(llm)).catch(() => undefined);
     if (active.value === m) { state.value = 'ready'; starters.value = starterQuestions(m.chat.index); }
   } catch (err) {
     m.loading = undefined;

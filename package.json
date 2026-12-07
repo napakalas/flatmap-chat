@@ -1,7 +1,7 @@
 {
   "name": "@abi-software/flatmap-chat",
   "version": "0.1.0",
-  "description": "In-browser chat over a flatmap: deterministic name linking + intent routing over flatmap-server competency queries, optional WebLLM / Chrome built-in AI.",
+  "description": "In-browser chat over a flatmap: deterministic name linking + intent routing over flatmap-server competency queries.",
   "type": "module",
   "main": "./dist/flatmap-chat.js",
   "scripts": {
@@ -13,13 +13,7 @@
     "harness": "vite --config harness/vite.config.ts"
   },
   "peerDependencies": {
-    "vue": "^3.5.0",
-    "@mlc-ai/web-llm": ">=0.2.0"
-  },
-  "peerDependenciesMeta": {
-    "@mlc-ai/web-llm": {
-      "optional": true
-    }
+    "vue": "^3.5.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

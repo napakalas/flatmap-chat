@@ -6,6 +6,5 @@ export { Executor, HttpCompetencyClient, competencyRows, type CompetencyClient }
 export { Session, type SessionState } from './session.ts';
 export { PHENOTYPES, SPECIES } from './vocabulary.ts';
 export { starterQuestions, followUps, HELP_TOPICS, type QuestionGroup } from './guidance.ts';
-export { detectLLM } from './llm/detect.ts';
 export type { LLMAdapter } from './llm/adapter.ts';
 export type * from './types.ts';

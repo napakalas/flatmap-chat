@@ -15,6 +15,11 @@ coverage/
 eval/results*/
 eval/*.out.jsonl
 
+# Language model adapters: not committed for now (only src/llm/adapter.ts, the
+# interface, is). Kept locally for later use, e.g. summaries or presentations.
+src/llm/*
+!src/llm/adapter.ts
+
 # Logs
 *.log
 npm-debug.log*

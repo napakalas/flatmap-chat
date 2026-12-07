@@ -22,7 +22,7 @@ export interface ChatOptions {
   taxon?: string;                 // the map's species (index.json `taxon`), e.g. NCBITaxon:10114
   catalog: Catalog;
   mapIndex?: MapIndexData;        // cached query 42 result (e.g. sessionStorage) to skip the request
-  llm?: LLMAdapter | null;        // from detectLLM(); null = rules only
+  llm?: LLMAdapter | null;        // optional model (see src/llm/adapter.ts); null = rules only
   embedder?: Embedder;            // optional, e.g. transformers.js MiniLM
   phraseWithLLM?: boolean;        // let the LLM reword template answers
   session?: SessionState;         // restore from sessionStorage
