@@ -5,17 +5,49 @@ import type { Answer, LinkResult } from './types.ts';
 
 export interface Turn { query: string; intentId?: string; slots?: Record<string, string>; resultIds?: string[]; }
 
+export interface Focus {
+  intentId?: string;
+  slots: Record<string, string>;
+  /** the current set: the last list of results, and what it is ("populations terminating in urinary bladder") */
+  resultIds: string[];
+  resultType?: 'Population' | 'Cell';
+  setLabel?: string;
+}
+
 export interface SessionState {
   mapIri: string;
   taxon: string;
   turns: Turn[];
-  focus: { intentId?: string; slots: Record<string, string>; resultIds: string[]; resultType?: 'Population' | 'Cell' };
+  focus: Focus;
   mapSelection: { iri: string; type: 'Population' | 'Location' | 'Cell' }[];
+  /** the focus before the last turn, and whether that turn referred to the set: a correction replaces it */
+  previous?: { focus: Focus; onSet: boolean };
 }
 
 const PRONOUNS = new Set(['they', 'them', 'those', 'these', 'their', 'it', 'its', 'ones', 'one']);
 const DEICTIC = new Set(['this', 'selected', 'here', 'selection', 'clicked']);
 const FOLLOW_START = ['and', 'what about', 'how about', 'also', 'only', 'just'];
+/** Words that refer to the current set as a whole ("which of them", "from these", "among those"). */
+// (tokens are normalised, so "ones" arrives as "one": "which ones", "which one")
+const SET_WORDS = new Set(['they', 'them', 'those', 'these', 'their', 'ones', 'one', 'among', 'above']);
+/** A correction of the previous question ("I mean …", "no, …", "actually …"). */
+const CORRECTION_WORDS = new Set(['mean', 'meant', 'nope', 'actually', 'sorry', 'rather', 'said']);
+const CORRECTION = /^\s*(?:i\s+mean[t]?|no|nope|actually|sorry|rather|i\s+said)\b[\s,:;.!-]*/i;
+
+/** The question without its correction prefix, or undefined if it isn't a correction. */
+export function stripCorrection(query: string): string | undefined {
+  const m = query.match(CORRECTION);
+  if (!m) return undefined;
+  const rest = query.slice(m[0].length).trim();
+  return rest || undefined;
+}
+
+/** What a list answer is about, from its first line: "Found 6 populations terminating in urinary bladder:". */
+function setLabelOf(text: string): string | undefined {
+  const first = text.split('\n')[0];
+  const m = first.match(/^(?:Found\s+)?\d+\s+(.+?)\s*[:.]?\s*$/);
+  return m ? m[1].replace(/\s+on this map$/, '').replace(/\s+\(.*\)$/, '') : undefined;
+}
 
 export class Session {
   state: SessionState;
@@ -29,23 +61,31 @@ export class Session {
     this.state.mapSelection = [{ iri, type }];
   }
 
-  record(query: string, answer: Answer): void {
+  /**
+   * After each answer. `before` is the focus the question was asked in and `onSet` whether it
+   * referred to the current set; both are kept so that a correction can replace this turn.
+   */
+  record(query: string, answer: Answer, before?: Focus, onSet = false): void {
     const t: Turn = { query, intentId: answer.intentId, slots: answer.slots, resultIds: answer.resultIds };
     this.state.turns.push(t);
     if (this.state.turns.length > 50) this.state.turns.shift();
+    this.state.previous = { focus: before ?? this.state.focus, onSet };
     if (answer.intentId) {
+      const newSet = !!answer.resultIds?.length;
       this.state.focus = {
         intentId: answer.intentId,
         slots: { ...(answer.slots ?? {}) },
-        resultIds: answer.resultIds ?? this.state.focus.resultIds,
-        resultType: answer.resultIds ? answer.resultType ?? 'Population' : this.state.focus.resultType,
+        resultIds: newSet ? answer.resultIds! : this.state.focus.resultIds,
+        resultType: newSet ? answer.resultType ?? 'Population' : this.state.focus.resultType,
+        setLabel: newSet ? answer.setLabel ?? setLabelOf(answer.text) : this.state.focus.setLabel,
       };
     }
   }
 
   /** Words the session rules understand (pronouns, "this", "only", "also", ...). */
   isSessionWord(t: string): boolean {
-    return PRONOUNS.has(t) || DEICTIC.has(t) || FOLLOW_START.some((f) => f.split(' ').includes(t));
+    return PRONOUNS.has(t) || DEICTIC.has(t) || SET_WORDS.has(t) || CORRECTION_WORDS.has(t)
+      || FOLLOW_START.some((f) => f.split(' ').includes(t));
   }
 
     /** Signals used to resolve follow-ups. */
@@ -53,6 +93,7 @@ export class Session {
     const toks = link.tokens;
     const text = toks.join(' ');
     return {
+      setRef: toks.some((t) => SET_WORDS.has(t)),
       pronoun: toks.some((t) => PRONOUNS.has(t)),
       deictic: toks.some((t) => DEICTIC.has(t)),
       followStart: FOLLOW_START.some((f) => text === f || text.startsWith(f + ' ')),

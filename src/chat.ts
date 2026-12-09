@@ -10,9 +10,9 @@ import { SLOT_ACCEPTS } from './types.ts';
 import { Lexicon, normalize, editDistance } from './lexicon.ts';
 import { Router, type Embedder } from './router.ts';
 import { Executor, type CompetencyClient } from './executor.ts';
-import { buildAnswer } from './answers.ts';
+import { buildAnswer, populationAnswer } from './answers.ts';
 import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, termsFromRows, type MapIndexData, type TermKind } from './mapindex.ts';
-import { Session, type SessionState } from './session.ts';
+import { Session, stripCorrection, type Focus, type SessionState } from './session.ts';
 import { SPECIES, sameSpecies } from './vocabulary.ts';
 import type { LLMAdapter } from './llm/adapter.ts';
 
@@ -94,7 +94,8 @@ export class FlatmapChat {
     this.index = new MapIndex(data);
     this.lexicon = new Lexicon(this.index.lexiconEntries());
     this.router = new Router(opts.catalog, opts.embedder);
-    this.executor = new Executor(opts.competency, { sourceId: opts.mapUuid, taxon: opts.taxon });
+    this.executor = new Executor(opts.competency, { sourceId: opts.mapUuid, taxon: opts.taxon,
+      hasPhenotype: (id, phen) => this.index.hasPhenotype(id, phen) });
     this.session = opts.session ? Session.fromJSON(opts.session) : new Session(opts.mapUuid, opts.taxon ?? '');
     this.llm = opts.llm ?? null;
     this.cueWords = new Set(opts.catalog.intents.flatMap((i) => [...i.cues, ...i.examples]).flatMap((c) => normalize(c.replace(/\{\w+\}/g, ' '))));
@@ -139,13 +140,63 @@ export class FlatmapChat {
   setLLM(llm: LLMAdapter | null): void { this.llm = llm; }
 
   async ask(query: string): Promise<Answer> {
-    const fixed = this.correctQuestionWords(query);
-    const answer = await this.answer(fixed.query);
-    if (fixed.changes.length) {
-      answer.interpretation = [...fixed.changes.map(([from, to]) => ({ label: 'Read as', value: `${from} → ${to}` })), ...(answer.interpretation ?? [])];
+    // A correction ("I mean …", "no, …", "actually …") replaces the previous turn: it is answered
+    // in the context that turn was asked in, and refers to the same set if that turn did.
+    const corrected = stripCorrection(query);
+    const prev = this.session.state.previous;
+    const lastQuery = this.session.state.turns[this.session.state.turns.length - 1]?.query;
+    this.carrySet = false;
+    if (corrected && prev) {
+      this.session.state.focus = prev.focus;
+      this.carrySet = prev.onSet;
     }
-    this.session.record(query, answer);
+    const before = this.session.state.focus;
+    const fixed = this.correctQuestionWords(corrected ?? query);
+    this.turnOnSet = false;
+    const answer = await this.answer(fixed.query);
+    const notes = fixed.changes.map(([from, to]) => ({ label: 'Read as', value: `${from} → ${to}` }));
+    if (corrected && prev && lastQuery) notes.unshift({ label: 'Instead of', value: `instead of “${lastQuery}”` });
+    if (notes.length) answer.interpretation = [...notes, ...(answer.interpretation ?? [])];
+    this.session.record(query, answer, before, this.turnOnSet);
     return answer;
+  }
+
+  /** Set while answering: the question refers to the current set (or corrects one that did). */
+  private turnOnSet = false;
+  private carrySet = false;
+
+  /**
+   * Filter the current set by phenotype, in the browser ("which of them are sensory?"). If none
+   * has it, say what they are instead, and look along forward connections for populations that
+   * do have it (the connected_with_phenotype script): preganglionic neurons don't end in organs,
+   * but they project onto the postganglionic ones that do.
+   */
+  private async filterSet(focus: Focus, phens: string[]): Promise<Answer> {
+    const all = focus.resultIds ?? [];
+    const ids = all.filter((p) => phens.every((ph) => this.index.hasPhenotype(p, ph)));
+    const phenLabel = phens.map((ph) => this.index.labelOf(ph)).join(' ');
+    const what = focus.setLabel ?? 'previous results';
+    const slots = { ...focus.slots, phen: phens[phens.length - 1] };
+    const base: Partial<Answer> = {
+      intentId: focus.intentId, slots,
+      interpretation: [{ label: 'Of', value: `of the ${all.length} ${what}` }, { label: 'Filter', value: phenLabel }],
+    };
+    if (ids.length) {
+      return { ...populationAnswer(this.index, ids, `${ids.length} of the ${all.length} ${what} ${ids.length === 1 ? 'is' : 'are'} ${phenLabel}`, base),
+               setLabel: `${phenLabel} ${what}` };
+    }
+    // none: what they are, then the populations with the phenotype connected to them
+    const kinds = new Map<string, number>();
+    for (const p of all) { const k = this.index.mainPhenotype(p) ?? 'unclassified'; kinds.set(k, (kinds.get(k) ?? 0) + 1); }
+    const are = [...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`);
+    const none = `None of the ${all.length} ${what} ${all.length === 1 ? 'is' : 'are'} ${phenLabel}`
+      + ` (${all.length === 1 ? 'it is' : 'they are'} ${are.length > 1 ? `${are.slice(0, -1).join(', ')} and ${are[are.length - 1]}` : are[0]}).`;
+    const script = this.router.intent('connected_with_phenotype');
+    if (script && focus.resultType !== 'Cell') {
+      const exp = await this.execute(script, { pop: all.join(' ; '), phen: phens[phens.length - 1] }, 'set expansion');
+      if (exp.resultIds?.length) return { ...exp, text: `${none}\n${exp.text}`, interpretation: [...(base.interpretation ?? []), { label: 'Then', value: `then: ${phenLabel} populations connected to them` }] };
+    }
+    return { ...base, text: none, resultIds: [] };
   }
 
   private runIntent(intent: Intent, slots: Record<string, string>): Promise<Row[]> {
@@ -293,6 +344,10 @@ export class FlatmapChat {
     let link = this.link(query);
     const sig = this.session.analyse(link);
     const focus = this.session.state.focus;
+    // does the question refer to the current set ("which of them", "from these", "which ones")?
+    const setIds = focus.resultIds ?? [];          // (older saved sessions may lack it)
+    const onSet = (sig.setRef || this.carrySet) && setIds.length > 0;
+    this.turnOnSet = sig.setRef || this.carrySet;
 
     // 1. Term IDs that are not on this map ("UBERON:0002107"): say what they are, rather than
     //    searching for them by name
@@ -340,17 +395,27 @@ export class FlatmapChat {
       mentions.push({ span: 'selection', start: link.tokens.length, end: link.tokens.length, fuzzy: false,
         candidates: [{ iri: sel.iri, type: sel.type, label: this.index.labelOf(sel.iri), name: 'selection', isPreferred: true, onMap: true }] });
     }
+    // naming the set's own subject again is a restatement, not a new question:
+    // "from these bladder neurons, which ones are preganglionic?"
+    if (onSet) {
+      const subject = new Set(Object.values(focus.slots ?? {}).flatMap((v) => v.split(' ; ')));
+      for (let i = mentions.length - 1; i >= 0; i--) if (subject.has(mentions[i].candidates[0].iri) && mentions[i].candidates[0].type !== 'Phenotype') mentions.splice(i, 1);
+    }
     const L: LinkResult = { ...link, mentions };
     const types = mentions.map((m) => m.candidates[0].type);
     const lastIntent = focus.intentId ? this.router.intent(focus.intentId) : undefined;
 
     // 6. Follow-ups (rules; the same with or without an LLM)
+    // 6a. Operations on the current set. Phenotypes alone filter it, in the browser, when the
+    //     question refers to the set ("which of them are sensory?", "only the sympathetic ones")
+    //     or has no question words of its own; "show all sympathetic neurons" is a new question.
+    // (a question about connections, "which preganglionic ones project onto them?", goes to 6c)
+    if (setIds.length && focus.resultType !== 'Cell' && types.length && types.every((t) => t === 'Phenotype')
+        && (onSet || sig.followStart || !hasCue(L, this.router)) && !hasCue(L, this.router, 'connected_with_phenotype')) {
+      return this.filterSet(focus, mentions.map((m) => m.candidates[0].iri));
+    }
     if (lastIntent) {
-      // a phenotype on its own refines the last question ("only the sympathetic ones");
-      // with cue words of its own ("show all sympathetic neurons") it is a new question
-      if (types.length && types.every((t) => t === 'Phenotype') && lastIntent.slots.phen && (sig.followStart || !hasCue(L, this.router))) {
-        return this.execute(lastIntent, { ...focus.slots, phen: mentions[0].candidates[0].iri }, 'followup');
-      }
+      // 6b. "what about X": the same question about another name of the same kind
       if ((sig.followStart || (sig.short && !hasCue(L, this.router))) && mentions.length === 1) {
         const t = types[0];
         const slot = Object.entries(lastIntent.slots).find(([, s]) => SLOT_ACCEPTS[s.type].includes(t));
@@ -366,11 +431,13 @@ export class FlatmapChat {
     const prevIds = focus.resultIds ?? [];
     const prevType = focus.resultType ?? 'Population';
     const prevSlot = prevType === 'Cell' ? 'cell' : 'pop';
-    if (sig.pronoun && prevIds.length && !types.includes(prevType)) {
+    // 6c. Project the set ("where are their somas?") or restrict it ("which of them have their soma
+    //     in the pelvic ganglion?"); the question must have question words for what it asks
+    if ((sig.pronoun || onSet) && prevIds.length && !types.includes(prevType)) {
       const refRoute = await this.router.route(L, { [prevSlot]: prevIds[0] });
-      const refCand = refRoute.candidates.find((c) => c.intent.slots[prevSlot]?.type === prevType);
+      const refCand = refRoute.candidates.find((c) => c.intent.slots[prevSlot]?.type === prevType && c.cueHits);
       if (refCand && (!cands.length || refCand.score >= cands[0].score - 0.5)) {
-        return this.executeMany(refCand.intent, prevIds.slice(0, MAX_MULTI), prevSlot);
+        return this.executeMany(refCand.intent, prevIds.slice(0, MAX_MULTI), prevSlot, refCand.slots);
       }
       if (cands.length && cands[0].intent.answer === 'populations') {
         return this.execute(cands[0].intent, cands[0].slots, route.via, prevIds);
@@ -379,7 +446,8 @@ export class FlatmapChat {
 
     // A question that names nothing ("what nerves are related?", "where is the soma?") is about
     // the current subject: fill its name from the last question (kblad 12, the bladder, ...)
-    if (!mentions.length && Object.keys(focus.slots ?? {}).length) {
+    // (not when it refers to the set: "which ones …" is about the results, not the subject)
+    if (!sig.setRef && !this.carrySet && !mentions.length && Object.keys(focus.slots ?? {}).length) {
       const ctx = await this.router.route(L, focus.slots);
       const fit = ctx.candidates.find((c) => c.cueHits && c.score >= MIN_SCORE);
       // only when the question can't be answered on its own ("list the cell types" stays map-wide)
@@ -480,15 +548,17 @@ export class FlatmapChat {
     return ans;
   }
 
-  private async executeMany(intent: Intent, ids: string[], slot = 'pop'): Promise<Answer> {
-    // Most competency queries take several IDs: one request for all previous results
-    if (!intent.single && intent.executor.kind === 'competency') {
-      const ans = await this.execute(intent, { [slot]: ids.join(' ; ') }, 'followup');
+  private async executeMany(intent: Intent, ids: string[], slot = 'pop', other: Record<string, string> = {}): Promise<Answer> {
+    // the question's other slots ("which preganglionic ones project onto them": the phenotype) stay
+    const rest = Object.fromEntries(Object.entries(other).filter(([k]) => k !== slot));
+    // Most competency queries (and scripts) take several IDs: one request for all previous results
+    if (!intent.single && (intent.executor.kind === 'competency' || intent.executor.kind === 'script')) {
+      const ans = await this.execute(intent, { ...rest, [slot]: ids.join(' ; ') }, 'followup');
       ans.interpretation = [{ label: 'Intent', value: intent.id.replace(/_/g, ' ') }, { label: 'applied to', value: `${ids.length} previous results` }];
       return ans;
     }
     const parts: Answer[] = [];
-    for (const p of ids) parts.push(await this.execute(intent, { [slot]: p }, 'followup'));
+    for (const p of ids) parts.push(await this.execute(intent, { ...rest, [slot]: p }, 'followup'));
     const resultIds = [...new Set(parts.flatMap((a) => a.resultIds ?? []))];
     return {
       intentId: intent.id,
@@ -580,9 +650,10 @@ function replaceSpan(link: LinkResult, m: Mention, label: string): string {
   return [...link.tokens.slice(0, m.start), label, ...link.tokens.slice(m.end)].join(' ');
 }
 
-function hasCue(link: LinkResult, router: Router): boolean {
+function hasCue(link: LinkResult, router: Router, only?: string): boolean {
   const raw = ' ' + link.tokens.join(' ') + ' ';
-  return router.catalog.intents.some((it) => it.cues.some((c) => c.length > 3 && raw.includes(' ' + c + ' ')));
+  return router.catalog.intents.some((it) => (!only || it.id === only)
+    && it.cues.some((c) => c.length > 3 && raw.includes(' ' + normalize(c).join(' ') + ' ')));
 }
 
 export { SPECIES };

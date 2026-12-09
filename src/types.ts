@@ -62,7 +62,9 @@ export interface Intent {
     /** answered from the map index alone (phenotype lists, counts, highlighting) */
     | { kind: 'local' }
     /** several competency queries; the neuron populations (path_id) found by all of them */
-    | { kind: 'intersect'; parts: { queryId: string; params?: Record<string, string>; fixed?: Record<string, string | string[]> }[] };
+    | { kind: 'intersect'; parts: { queryId: string; params?: Record<string, string>; fixed?: Record<string, string | string[]> }[] }
+    /** a fixed plan of steps: competency queries and operations on their rows (ARCHITECTURE 8.1) */
+    | { kind: 'script'; steps: ScriptStep[] };
   answer: string;
   fallback?: string;
   /** For population_nodes answers: what the nodes are (soma, terminals, route). */
@@ -72,6 +74,19 @@ export interface Intent {
   /** The query takes one ID only: follow-ups over several results run it once per ID. */
   single?: boolean;
 }
+
+/**
+ * One step of a script. A query step's params map competency parameters to "$slot" (a slot of
+ * the question) or "$step.column" (the distinct values of a column of an earlier step's rows).
+ * Operation steps work on an earlier step's rows, in code:
+ *   select:    keep rows whose column compares with a value (eq, ne, lt, gt)
+ *   phenotype: keep rows whose population column has the phenotype in "$slot"
+ * The script's result is the last step's rows.
+ */
+export type ScriptStep =
+  | { id: string; query: string; params: Record<string, string> }
+  | { id: string; op: 'select'; from: string; column: string; cmp: 'eq' | 'ne' | 'lt' | 'gt'; value: string }
+  | { id: string; op: 'phenotype'; from: string; column: string; phen: string };
 
 export interface Catalog { version: number; intents: Intent[]; }
 
@@ -93,6 +108,8 @@ export type Row = Record<string, string | undefined>;
 
 export interface Answer {
   text: string;
+  /** For a list: what the list is ("populations terminating in urinary bladder"), so follow-ups can refer to it. */
+  setLabel?: string;
   intentId?: string;
   slots?: Record<string, string>;
   rows?: Row[];

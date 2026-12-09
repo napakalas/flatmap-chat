@@ -168,7 +168,13 @@ export class MapIndex {
     }
     for (const p of PHENOTYPES) {
       out.push({ iri: p.id, type: 'Phenotype', label: p.label, name: p.label, isPreferred: true, onMap: true });
-      for (const s of p.synonyms) out.push({ iri: p.id, type: 'Phenotype', label: p.label, name: s, isPreferred: false, onMap: true });
+      const seen = new Set([normalizeKey(p.label)]);
+      for (const name of [p.label, ...p.synonyms].flatMap(wordForms)) {
+        const k = normalizeKey(name);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ iri: p.id, type: 'Phenotype', label: p.label, name, isPreferred: false, onMap: true });
+      }
     }
     for (const s of SPECIES) {
       out.push({ iri: s.id, type: 'Species', label: s.label, name: s.label, isPreferred: true, onMap: false });
@@ -220,4 +226,24 @@ export async function loadCellPopulations(cq: CompetencyClient, index: MapIndex,
     cells.set(r.path_id, s);
   }
   return Object.fromEntries([...cells].map(([p, s]) => [p, s.size]));
+}
+
+const normalizeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * Everyday forms of a phenotype word, so the vocabulary needn't list them: the name itself,
+ * its plural ("postganglionics"), the form without "-ic" ("preganglion"), and the adverb
+ * ("sympathetically"). Only the last word changes ("sympathetic preganglion").
+ */
+export function wordForms(name: string): string[] {
+  const words = name.split(' ');
+  const last = words[words.length - 1];
+  const head = words.slice(0, -1).join(' ');
+  const forms = new Set([last]);
+  if (!/y$/.test(last)) forms.add(`${last}s`);
+  // without "-ic" only when it leaves a long word ("preganglion"), never an everyday one ("enter")
+  if (/ic$/.test(last) && last.length - 2 >= 8) forms.add(last.slice(0, -2));
+  if (/ic$/.test(last)) forms.add(`${last}ally`);
+  if (/ory$/.test(last)) forms.add(last.replace(/ory$/, 'ories'));
+  return [...forms].map((f) => (head ? `${head} ${f}` : f));
 }

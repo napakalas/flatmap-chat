@@ -1,0 +1,119 @@
+// Conversations, checked turn by turn. Each dialogue starts a fresh conversation on the map;
+// add real transcripts here as they come in. A turn checks what the chat understood (intent,
+// slots) and/or what it said (text: a regular expression), and optionally that it asked the
+// server nothing (local: true).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadChat } from '../scripts/load.ts';
+
+type Turn = {
+  say: string;
+  intent?: string;
+  slots?: Record<string, string>;
+  text?: RegExp;
+  noText?: RegExp;
+  /** answered without a competency request */
+  local?: boolean;
+};
+type Dialogue = { name: string; map?: 'rat' | 'pig'; turns: Turn[] };
+
+const K = (...n: number[]) => n.map((x) => `ilxtr:neuron-type-keast-${x}`).join(' ; ');
+const BLADDER = 'UBERON:0001255';
+const BLADDER_SET = K(1, 10, 11, 2, 3, 4);
+const PREGANGLIONIC_UPSTREAM = /^4 preganglionic populations project onto them:\n• kblad 5 \(parasympathetic preganglionic\) → kblad 1\n• kblad 6 \(sympathetic preganglionic\) → kblad 2\n• kblad 7 \(sympathetic preganglionic\) → kblad 3\n• kblad 8 \(sympathetic preganglionic\) → kblad 4$/m;
+
+const DIALOGUES: Dialogue[] = [
+  {
+    name: 'bladder → "which ones preganglion" (word form) → correction → their somas',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER }, text: /^Found 6 populations terminating in urinary bladder:/ },
+      // filtered in the browser: none are preganglionic, so it explains and looks upstream (query 26)
+      { say: 'which ones preganglion', intent: 'connected_with_phenotype',
+        text: /^None of the 6 populations terminating in urinary bladder are preganglionic \(they are 3 sympathetic postganglionic, 2 sensory and 1 parasympathetic postganglionic\)\./ },
+      // a correction replaces the previous turn: same set, same answer
+      { say: 'i mean which neurons are preganglionic', intent: 'connected_with_phenotype', text: PREGANGLIONIC_UPSTREAM },
+      // the 4 preganglionic populations are now the set
+      { say: 'where are their somas', intent: 'soma_of', slots: { pop: K(5, 6, 7, 8) } },
+    ],
+  },
+  {
+    name: 'pig: bladder → "which ones preganglion"',
+    map: 'pig',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in', text: /^Found 6 populations terminating in urinary bladder:/ },
+      { say: 'which ones preganglion', intent: 'connected_with_phenotype', text: PREGANGLIONIC_UPSTREAM },
+    ],
+  },
+  {
+    name: 'bladder → "from these bladder related neurons, which ones are preganglionic" (subject restated)',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
+      { say: 'from these bladder related neurons, which ones are preganglionic', intent: 'connected_with_phenotype', text: PREGANGLIONIC_UPSTREAM },
+    ],
+  },
+  {
+    name: 'bladder → asking for the connection directly',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
+      { say: 'which preganglionic neurons project onto them', intent: 'connected_with_phenotype',
+        slots: { pop: BLADDER_SET, phen: 'phen:preganglionic' }, text: /^4 preganglionic populations project onto them:/, noText: /None of/ },
+    ],
+  },
+  {
+    name: 'bladder → "which of them are sensory" filters the set, without a request',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
+      { say: 'which of them are sensory', text: /^2 of the 6 populations terminating in urinary bladder are sensory:\n• kblad 10: .*\n• kblad 11: /, local: true },
+      // ... and the filtered list is the new set
+      { say: 'only the sympathetic ones', text: /^None of the 2 sensory populations terminating in urinary bladder are sympathetic \(they are 2 sensory\)\./ },
+    ],
+  },
+  {
+    name: 'bladder → "only the sympathetic ones"',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
+      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic:/, local: true },
+    ],
+  },
+  {
+    name: 'a phenotype with its own question words is a new question, not a filter',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
+      { say: 'show all sympathetic neurons', intent: 'populations_by_phenotype', text: /^Found 136 sympathetic populations:/ },
+      { say: 'only the preganglionic ones', text: /^47 of the 136 sympathetic populations are preganglionic:/, local: true },
+    ],
+  },
+  {
+    name: 'kblad 1 → a question that names nothing keeps the population → a question that stands alone does not',
+    turns: [
+      { say: 'kblad 1', intent: 'describe_population', slots: { pop: K(1) } },
+      { say: 'what nerves related', intent: 'nerves_of_population', slots: { pop: K(1) }, text: /^1 nerve for kblad 1: bladder nerve\.$/ },
+      { say: 'how many neurons are on this map', intent: 'count_all' },
+      { say: 'list the cell precisions', intent: 'cells_all', local: true },
+    ],
+  },
+  {
+    name: 'a correction with nothing to correct is just a question',
+    turns: [
+      { say: 'actually, which neurons innervate the bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER } },
+    ],
+  },
+];
+
+for (const d of DIALOGUES) {
+  test(`conversation: ${d.name}`, async () => {
+    const { chat, cq } = await loadChat(d.map ?? 'rat');
+    (chat.session.state as any).focus = { slots: {}, resultIds: [] };
+    chat.session.state.previous = undefined;
+    for (const [i, t] of d.turns.entries()) {
+      const where = `turn ${i + 1} "${t.say}"`;
+      const before = cq.calls.length;
+      const a = await chat.ask(t.say);
+      if (t.intent) assert.equal(a.intentId, t.intent, `${where}: intent (answer: ${a.text.split('\n')[0]})`);
+      if (t.slots) for (const [k, v] of Object.entries(t.slots)) assert.equal(a.slots?.[k], v, `${where}: slot ${k}`);
+      if (t.text) assert.match(a.text, t.text, where);
+      if (t.noText) assert.doesNotMatch(a.text, t.noText, where);
+      if (t.local) assert.equal(cq.calls.length, before, `${where}: answered without a request`);
+    }
+  });
+}

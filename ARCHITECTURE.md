@@ -1,6 +1,6 @@
 # flatmap-chat: architecture
 
-Status: draft 8 (2026-12-09). Describes the code as it is in this repository, then what is planned.
+Status: draft 9 (2026-12-09). Describes the code as it is in this repository, then what is planned.
 
 ## 1. Goal
 
@@ -34,13 +34,13 @@ flatmapvuer (browser)                                     │ one request per qu
 
 | File | Role |
 |---|---|
-| `catalog/intents.json` | 36 intents: cue words, examples, slots, executor, answer template |
+| `catalog/intents.json` | 37 intents: cue words, examples, slots, executor, answer template |
 | `src/vocabulary.ts` | fixed vocabulary: phenotype concepts → SCKAN phenotype IDs, species, node roles |
 | `src/mapindex.ts` | the map's names (query 42), where cell types are (query 35), which populations share nodes with them (query 36) |
 | `src/lexicon.ts` | name linking: longest match, synonym policy, typo matching, edit distance |
 | `src/router.ts` | rule-based intent scoring and slot filling |
-| `src/session.ts` | focus (last intent, slots, results), map selection, follow-up rules |
-| `src/executor.ts` | competency client; executors `competency`, `intersect`, `local` |
+| `src/session.ts` | focus (last intent, slots, the current set), map selection, set references, corrections |
+| `src/executor.ts` | competency client; executors `competency`, `intersect`, `local`, `script` |
 | `src/answers.ts` | answer templates per answer kind, highlights |
 | `src/chat.ts` | orchestration: typo correction, unknown names, overviews, fallbacks, time limits |
 | `src/guidance.ts` | starter questions, help topics, follow-up suggestions |
@@ -79,7 +79,7 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
 
 ## 5. Understanding a question (no model)
 
-- **Names.** The lexicon comes from query 42: labels, SCKAN synonyms, short population names ("keast 1"), long labels (a pasted route sentence finds its population), cell and attribute labels, and cell IDs ("npokb 1066").
+- **Names.** The lexicon comes from query 42: labels, SCKAN synonyms, short population names from the ID ("keast 1") and from the label ("kblad 1"; labels can be renamed while IDs stay), term IDs in any spelling (`UBERON:0001759`, `uberon_0001759`, the IRI), long labels (a pasted route sentence finds its population), cell and attribute labels, and cell IDs ("npokb 1066").
 - **Synonym policy.**
   - 1-character and lowercase 2-character synonyms are dropped.
   - Abbreviations of 3+ characters match in any case ("drg", "DRG"), unless the lowercase form is an everyday word ("SON", "DiE", "PALS", "iNS" keep their capitals).
@@ -92,6 +92,8 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
 - **Unknown words → query 41.** Best hit: an exact name; otherwise the shortest label with the words as its head noun ("bladder" → urinary bladder). Still ambiguous → buttons to choose.
 - **Routing.** Each intent scores by its cue words, counted only outside recognised names ("nerve" in "bladder nerve" is part of the name), and by whether its slots can be filled.
 - **A name on its own** ("bladder", "keast 1", "Calca", "sympathetic") ties every intent, so the chat gives an overview for that kind of name instead of guessing, with the specific questions as buttons. "neurons" alone summarises the map.
+- **Word forms** of the phenotype vocabulary are generated, not listed: plural, without "-ic" when that leaves a long word ("preganglion"), and the adverb ("sympathetically").
+- **IDs not on the map** are named with query 39: "UBERON:0005441 (external intercostal muscle) is in SCKAN but not on this map".
 - **Species.** The map's own species in a question is ignored. Another species opens a species comparison (query 16) if the question asks for differences; otherwise the chat suggests that species' map.
 
 ## 6. Answering
@@ -107,7 +109,16 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
   - `local`: answered from the map index
 - **Fallbacks.** An intent with a fallback runs both at once; the fallback answers if the primary finds nothing or hasn't answered after 3 s (`connections_between`: query 5, then 43 ∩ 43).
 - **Time limit.** Every request is aborted after 8 s (name search 4 s), and the chat offers faster related questions.
-- **Follow-ups.** A phenotype on its own refines the last list ("only the sympathetic ones"). "What about X" swaps a slot. A pronoun applies the question to the previous results ("where are their somas?"); a list goes in one request, except for queries that take one ID (4, 11, 22, 23).
+- **Follow-ups: the current set.** Every list answer becomes the current set, with what it is ("populations terminating in urinary bladder"). A follow-up either works on the set or starts a new subject:
+  - **filter** by phenotype, in the browser: "which of them are sensory?" → "2 of the 6 populations terminating in urinary bladder are sensory"; the result becomes the new set
+  - **project** it: "where are their somas?", "which nerves do they travel in?" (one request with all IDs, except for queries that take one ID: 4, 11, 22, 23)
+  - **restrict** it: "which of them have their soma in the pelvic ganglion?"
+  - **expand** it: "which preganglionic neurons project onto them?" (the `connected_with_phenotype` script)
+
+  Set references are a class of words (these, those, them, they, their, which ones, among, above), not phrases one by one. Naming the set's subject again is a restatement ("from these bladder neurons, which ones…"). A phenotype with question words of its own ("show all sympathetic neurons") is a new question.
+- **An empty filter explains and expands.** "Which ones are preganglionic?" after the bladder: none are (they are 3 sympathetic postganglionic, 2 sensory and 1 parasympathetic postganglionic), but 4 preganglionic populations project onto them (kblad 5 → kblad 1, kblad 6–8 → kblad 2–4). Preganglionic neurons end in ganglia, not organs, so the useful answer is one step back along forward connections.
+- **Corrections** ("I mean …", "no, …", "actually …") replace the previous turn: they are answered in the context that turn was asked in, and refer to the same set if it did. The answer shows what it replaced.
+- **Other follow-ups.** "What about X" asks the same question about another name of the same kind. A question that names nothing and doesn't refer to the set ("what nerves are related?") continues with the current subject, but only when it can't be answered on its own ("how many neurons are on this map" stays map-wide).
 - **Cell types use what the map really has.** Today all 161 cell precisions have their soma in the dorsal root ganglion (62 also in the trigeminal ganglion), and only 16 populations share nodes with them (pain1 1–9, pain1 12, pain2 4–9). The chat reads this from the server once per map rather than assuming it, and uses it to:
   - answer "none" questions without a request, saying where cell types are
   - offer cell questions only where they have answers
@@ -132,6 +143,8 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
 
 ### 8.1 Multi-step questions as scripts
 
+*Built:* the `script` executor kind and the first script, `connected_with_phenotype` (below); used to expand an empty filter and for "which X neurons project onto them?".
+
 Many interesting questions need several queries combined: "if I cut the pelvic nerve, what loses its innervation?", "trace the pathway from the spinal cord to the bladder step by step", "how are these two clicked features connected?", "which genes mark heat-sensitive cells?", "which populations are associated with Calca?". These will be written as **scripts**: fixed, reviewable plans in the catalog, chosen by the router like any intent. No model plans or runs them.
 
 A script is an ordered list of steps:
@@ -139,26 +152,22 @@ A script is an ordered list of steps:
 - **combine steps**, computed in code: intersect, union, difference, group, count, rank
 - **a presentation:** a list, a table, a ranked list with what the ranking is based on, or a step-by-step tour that highlights one part of the map per step
 
-Example, "populations associated with Calca":
+The first script, in `catalog/intents.json`:
 
 ```json
 {
-  "id": "populations_with_attribute",
-  "slots": { "attr": { "type": "Attribute", "required": true } },
-  "cues": ["population", "populations", "associated", "related"],
-  "executor": {
-    "kind": "script",
-    "steps": [
-      { "id": "cells", "query": "34", "params": { "feature_id": "$attr" } },
-      { "id": "pops",  "query": "37", "params": { "cell_id": "$cells.cell_id" } },
-      { "id": "rank",  "op": "rank", "of": "pops.path_id", "by": "count(pops.node_id)" }
-    ]
-  },
-  "answer": "ranked_populations"
+  "id": "connected_with_phenotype",
+  "slots": { "pop": { "type": "Population", "required": true }, "phen": { "type": "Phenotype", "required": true } },
+  "executor": { "kind": "script", "steps": [
+    { "id": "links",  "query": "26", "params": { "path_id": "$pop" } },
+    { "id": "linked", "op": "select", "from": "links", "column": "distance", "cmp": "ne", "value": "0" },
+    { "id": "match",  "op": "phenotype", "from": "linked", "column": "dest_path_id", "phen": "$phen" }
+  ] },
+  "answer": "connected_populations"
 }
 ```
 
-The answer would say what the ranking means. For example, all 25 Calca cell types share only the generic dorsal root ganglion with the 16 pain populations, which is a weak link; sharing terminals (skin, lamina I) is a stronger one.
+A query step's parameters are `$slot` (from the question) or `$step.column` (the distinct values of an earlier step's column). Operation steps (`select`, `phenotype`) work on an earlier step's rows in the browser. More operations (intersect, union, difference, group, count, rank) come with the scripts that need them. For example, "populations associated with Calca" would be query 34 (cells with the gene) → query 37 with `$cells.cell_id` → rank by shared nodes, with the answer saying that sharing only the generic dorsal root ganglion is a weak link.
 
 Planned scripts, roughly in order:
 1. **Perturbation drawn on the map:** a structure or nerve → affected populations → their downstream terminals (queries 20/21), highlighted.
@@ -167,6 +176,7 @@ Planned scripts, roughly in order:
 4. **Rankings:** "which ganglion feeds the most organs?", "which nerve carries the most populations?"
 5. **Cell type comparisons by attribute:** C fibres vs Aδ fibres; genes over-represented in heat-sensitive cells.
 6. **Attribute → populations:** the Calca example above.
+8. ~~Empty filter → along forward connections~~ (built: `connected_with_phenotype`).
 7. **Guided tours:** e.g. "how is the bladder controlled?", a fixed sequence of linked answers with highlights.
 
 Each script is a few steps of existing queries. Rankings and combinations are always computed from query results in code and say what they're based on (this map, this SCKAN release).
@@ -201,6 +211,6 @@ Local competency database; rat `3c59e06f-…` and pig `e23fe22d-…`, both on SC
 | query 42 (names) | 1,357 terms (545 with synonyms) | 1,360 terms (546 with synonyms) |
 | a question | usually 0–1 requests (2 with a fallback or intersection), 0.1–0.4 s | same |
 | eval (`eval/questions.jsonl`, 42 questions) | 41/42 | 41/42 (gastint 1 is on neither map) |
-| tests | 33, offline, replaying `test/fixtures` | |
+| tests | 44, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
 
 Re-record the fixtures against a server with `CQ_SERVER=<url> npm test`. The eval questions are a smoke test, not an accuracy figure.

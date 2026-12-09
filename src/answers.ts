@@ -45,7 +45,7 @@ function knownLabels(rows: Row[]): Record<string, string> {
 
 const MAX_ROUTE = 100;   // list lines show the start of the route sentence; "tell me about" shows it all
 
-function populationAnswer(index: MapIndex, ids: string[], head: string, base: Partial<Answer>): Answer {
+export function populationAnswer(index: MapIndex, ids: string[], head: string, base: Partial<Answer>): Answer {
   const lines = ids.slice(0, MAX_LIST).map((p) => {
     const d = index.describePopulation(p);
     return `• ${d.length > MAX_ROUTE ? d.slice(0, d.lastIndexOf(' ', MAX_ROUTE)) + ' …' : d}`;
@@ -150,6 +150,31 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       const fmt = (xs: string[]) => xs.map((p) => index.popName(p)).join(', ');
       const s = [down.length ? `forwards to ${fmt(down)}` : '', up.length ? `receives from ${fmt(up)}` : '', other.length ? `connected with ${fmt(other)}` : ''].filter(Boolean).join('; ');
       return { ...base, text: `${name} ${s}.`, resultIds: ids, resultType: 'Population', highlight: { populations: [slots.pop, ...ids], terms: [] } };
+    }
+    case 'connected_populations': {
+      // script result (query 26, filtered): populations with the phenotype linked to the given ones
+      const set = (slots.pop ?? '').split(LIST_SEP).map((x) => x.trim()).filter(Boolean);
+      const up = new Map<string, Set<string>>(), down = new Map<string, Set<string>>();
+      for (const r of rows) {
+        if (!r.dest_path_id || !r.base_path_id) continue;
+        const d = Number(r.distance), m = d < 0 ? up : down;
+        if (!m.has(r.dest_path_id)) m.set(r.dest_path_id, new Set());
+        m.get(r.dest_path_id)!.add(r.base_path_id);
+      }
+      const who = set.length === 1 ? index.popName(set[0]) : 'them';
+      const line = (id: string, to: Set<string>, dir: string) =>
+        `• ${index.popName(id)} (${index.mainPhenotype(id) ?? 'unclassified'}) ${dir} ${[...to].map((p) => index.popName(p)).join(', ')}`;
+      const byName = (a: [string, Set<string>], b: [string, Set<string>]) =>
+        index.popName(a[0]).localeCompare(index.popName(b[0]), undefined, { numeric: true });
+      // the new set in the order shown: those projecting onto them, then those receiving from them
+      const ids = [...new Set([...[...up].sort(byName), ...[...down].sort(byName)].map(([id]) => id))];
+      if (!ids.length) return { ...base, text: `No ${phen}populations are connected to ${who} on this map.`, resultIds: [] };
+      const parts: string[] = [];
+      if (up.size) parts.push(`${up.size} ${phen}population${up.size > 1 ? 's' : ''} project${up.size > 1 ? '' : 's'} onto ${who}:\n${[...up].sort(byName).map(([id, to]) => line(id, to, '→')).join('\n')}`);
+      if (down.size) parts.push(`${down.size} ${phen}population${down.size > 1 ? 's' : ''} receive${down.size > 1 ? '' : 's'} from ${who}:\n${[...down].sort(byName).map(([id, to]) => line(id, to, '←')).join('\n')}`);
+      return { ...base, text: parts.join('\n'), resultIds: ids, resultType: 'Population',
+               setLabel: `${phen}populations connected to ${set.length === 1 ? who : 'the previous ones'}`,
+               highlight: { populations: [...set, ...ids], terms: [] } };
     }
     case 'mapping': {
       const diff = rows.filter((r) => r.sckan_node_id && r.node_id && r.sckan_node_id !== r.node_id);

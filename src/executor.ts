@@ -1,7 +1,7 @@
 // Runs intents against flatmap-server competency queries. Every request carries
 // source_id = the open map's UUID, so the server answers for that map and its SCKAN release.
 
-import type { Intent, Row } from './types.ts';
+import type { Intent, Row, ScriptStep } from './types.ts';
 
 export interface CompetencyClient {
   /** `signal` is aborted when the chat stops waiting for the answer (optional to support). */
@@ -44,8 +44,15 @@ export function competencyRows(data: any): Row[] {
   })));
 }
 
-/** Values the catalog can refer to in `fixed` parameters ("$taxon"). */
-export interface ExecContext { sourceId: string; taxon?: string }
+/**
+ * Values the catalog can refer to in `fixed` parameters ("$taxon"), and client-side checks that
+ * script steps can use (phenotypes come from the map index, not the server).
+ */
+export interface ExecContext {
+  sourceId: string;
+  taxon?: string;
+  hasPhenotype?: (populationId: string, phenotype: string) => boolean;
+}
 
 export class Executor {
   private cq?: CompetencyClient;
@@ -60,7 +67,57 @@ export class Executor {
       const sets = results.map((rows) => new Set(rows.map((r) => r.path_id).filter(Boolean)));
       return [...sets[0]].filter((p) => sets.every((s) => s.has(p))).map((path_id) => ({ path_id }));
     }
+    if (ex.kind === 'script') return this.script(ex.steps, slots, signal);
     return this.query(ex, slots, signal);
+  }
+
+  /** Run a script: each step's rows are kept by step id; the last step's rows are the result. */
+  private async script(steps: ScriptStep[], slots: Record<string, string>, signal?: AbortSignal): Promise<Row[]> {
+    const done = new Map<string, Row[]>();
+    const value = (ref: string): string | undefined => {
+      if (!ref.startsWith('$')) return ref;
+      const [name, column] = ref.slice(1).split('.');
+      if (column === undefined) return slots[name];
+      const rows = done.get(name);
+      if (!rows) throw new Error(`script: step "${name}" has not run`);
+      return [...new Set(rows.map((r) => r[column]).filter((v): v is string => !!v))].join(LIST_SEP);
+    };
+    let last: Row[] = [];
+    for (const step of steps) {
+      if ('query' in step) {
+        const stepSlots: Record<string, string> = {};
+        const params: Record<string, string> = {};
+        for (const [param, ref] of Object.entries(step.params)) {
+          const v = value(ref);
+          if (!v) { last = []; break; }                       // nothing to ask about: the script finds nothing
+          stepSlots[param] = v;
+          params[param] = param;
+        }
+        if (Object.keys(params).length < Object.keys(step.params).length) { done.set(step.id, []); continue; }
+        last = await this.query({ queryId: step.query, params }, stepSlots, signal);
+      } else {
+        const rows = done.get(step.from);
+        if (!rows) throw new Error(`script: step "${step.from}" has not run`);
+        if (step.op === 'select') {
+          const cmp = (x: string | undefined) => {
+            const a = Number(x), b = Number(step.value), num = !Number.isNaN(a) && !Number.isNaN(b);
+            switch (step.cmp) {
+              case 'eq': return num ? a === b : x === step.value;
+              case 'ne': return num ? a !== b : x !== step.value;
+              case 'lt': return num && a < b;
+              case 'gt': return num && a > b;
+            }
+          };
+          last = rows.filter((r) => cmp(r[step.column]));
+        } else {
+          const phen = value(step.phen);
+          const has = this.ctx.hasPhenotype;
+          last = phen && has ? rows.filter((r) => !!r[step.column] && has(r[step.column]!, phen)) : rows;
+        }
+      }
+      done.set(step.id, last);
+    }
+    return last;
   }
 
   private query(ex: { queryId: string; params?: Record<string, string>; fixed?: Record<string, string | string[]> },

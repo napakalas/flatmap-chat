@@ -215,6 +215,68 @@
       "answer": "forward"
     },
     {
+      "id": "connected_with_phenotype",
+      "slots": {
+        "pop": {
+          "type": "Population",
+          "required": true
+        },
+        "phen": {
+          "type": "Phenotype",
+          "required": true
+        }
+      },
+      "cues": [
+        "project onto",
+        "projecting onto",
+        "projects onto",
+        "project to",
+        "synapse onto",
+        "synapsing onto",
+        "upstream",
+        "downstream",
+        "input",
+        "inputs",
+        "connected",
+        "connect to",
+        "drive",
+        "drives",
+        "innervating them"
+      ],
+      "examples": [
+        "which {PHENOTYPE} neurons project onto {POPULATION}",
+        "which {PHENOTYPE} populations are upstream of {POPULATION}"
+      ],
+      "executor": {
+        "kind": "script",
+        "steps": [
+          {
+            "id": "links",
+            "query": "26",
+            "params": {
+              "path_id": "$pop"
+            }
+          },
+          {
+            "id": "linked",
+            "op": "select",
+            "from": "links",
+            "column": "distance",
+            "cmp": "ne",
+            "value": "0"
+          },
+          {
+            "id": "match",
+            "op": "phenotype",
+            "from": "linked",
+            "column": "dest_path_id",
+            "phen": "$phen"
+          }
+        ]
+      },
+      "answer": "connected_populations"
+    },
+    {
       "id": "shared_nerves",
       "slots": {
         "pop": {
