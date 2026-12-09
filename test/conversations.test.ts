@@ -143,6 +143,15 @@ const DIALOGUES: Dialogue[] = [
     ],
   },
   {
+    name: 'cell types at a place say which part of the cell is there',
+    turns: [
+      { say: 'which cell types are in the skin', intent: 'cells_at_location', slots: { loc: 'UBERON:0002097' },
+        text: /^9 cell types have their sensory terminals in the skin of body:\nDRG Ab Field\.SA1\.LTMR \(Qi2024\), /, noText: /\(at: / },
+      { say: 'which cell types are in the dorsal root ganglion', intent: 'cells_at_location',
+        text: /^161 cell types have their soma in the dorsal root ganglion:\n/, noText: /\(at: / },
+    ],
+  },
+  {
     name: 'a correction with nothing to correct is just a question',
     turns: [
       { say: 'actually, which neurons innervate the bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER } },

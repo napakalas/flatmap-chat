@@ -272,6 +272,26 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
         return { ...base, resultIds: ids, resultType: 'Cell',
                  text: `${total}:\n${parts.join('\n')}\nShared nodes suggest, but do not prove, that a cell type belongs to a population; sharing more of them is a closer match.` };
       }
+      if (intent.id === 'cells_at_location') {
+        // Say which part of the cell is at the place: the skin holds the sensory terminals of
+        // DRG cell types, not the cells themselves ("at: skin of body" read as if they were there).
+        const byRole = new Map<string, string[]>();
+        for (const r of rows) {
+          if (!r.cell_id) continue;
+          const role = ROLES[r.type_id ?? ''] ?? 'a node';
+          const cells = byRole.get(role) ?? [];
+          if (!cells.includes(r.cell_id)) cells.push(r.cell_id);
+          byRole.set(role, cells);
+        }
+        const ids = [...new Set([...byRole.values()].flat())];
+        const plural = (role: string) => (role === 'soma' ? 'soma' : `${role}s`);
+        const names = (cells: string[]) => `${cells.slice(0, MAX_LIST).map((c) => index.labelOf(c)).join(', ')}${cells.length > MAX_LIST ? `, … (${cells.length - MAX_LIST} more)` : ''}`;
+        const groups = [...byRole].sort((a, b) => b[1].length - a[1].length);
+        const text = groups.length === 1
+          ? `${ids.length} cell type${ids.length > 1 ? 's have their' : ' has its'} ${plural(groups[0][0])} in the ${subject}:\n${names(groups[0][1])}`
+          : `${ids.length} cell types have a part in the ${subject}:\n${groups.map(([role, cells]) => `• ${plural(role)} (${cells.length}): ${names(cells)}`).join('\n')}`;
+        return { ...base, text, resultIds: ids, resultType: 'Cell' };
+      }
       const ids = [...byCell.keys()];
       const lines = ids.slice(0, MAX_LIST).map((id) => {
         const why = [...byCell.get(id)!].filter(Boolean);
