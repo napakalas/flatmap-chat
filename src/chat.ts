@@ -15,6 +15,8 @@ import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, termsFromRo
 import { Session, stripCorrection, type Focus, type SessionState } from './session.ts';
 import { PHENOTYPES, SPECIES, phenotypeConcept, sameSpecies } from './vocabulary.ts';
 import type { LLMAdapter } from './llm/adapter.ts';
+import { parseFrame, formLabel, type Frame } from './frame.ts';
+import { schemaPath, describePath } from './planner.ts';
 
 export interface ChatOptions {
   competency: CompetencyClient;   // flatmap-server competency queries
@@ -53,6 +55,8 @@ function canonicalId(prefix: string, local: string): string {
   return `${PREFIX_CASE[prefix.toLowerCase()] ?? prefix}:${local}`;
 }
 const CELL_POPULATIONS_TIMEOUT_MS = 30000;   // background request, nothing waits on it
+/** query 34 attribute type of gene expression ("Calca", "Trpv1 (indicator)") */
+const GENE_EXPRESSION = 'ilxtr:hasNucleicAcidExpressionPhenotype';
 
 /** A competency query that didn't answer in time. */
 export class QueryTimeoutError extends Error {
@@ -122,10 +126,12 @@ export class FlatmapChat {
   cellPopulationsReady: Promise<void> = Promise.resolve();
 
   private async loadCellPopulations(): Promise<void> {
-    if (this.index.data.cellPopulations || !this.index.hasCells()) return;
+    if ((this.index.data.cellPopulations && this.index.data.cellPopulationCells) || !this.index.hasCells()) return;
     try {
-      this.index.data.cellPopulations = await withTimeout(CELL_POPULATIONS_TIMEOUT_MS,
+      const cells = await withTimeout(CELL_POPULATIONS_TIMEOUT_MS,
         (signal) => loadCellPopulations(this.opts.competency, this.index, signal));
+      this.index.data.cellPopulationCells = cells;
+      this.index.data.cellPopulations = Object.fromEntries(Object.entries(cells).map(([p, c]) => [p, c.length]));
     } catch { /* unknown: population cell questions go to the server as before */ }
   }
 
@@ -151,10 +157,19 @@ export class FlatmapChat {
       this.carrySet = prev.onSet;
     }
     const before = this.session.state.focus;
+    this.frame = parseFrame(corrected ?? query);
     const fixed = this.correctQuestionWords(corrected ?? query);
+    if (fixed.changes.length) this.frame = parseFrame(fixed.query);
     this.turnOnSet = false;
     const answer = await this.answer(fixed.query);
+    // a yes/no question gets its answer first: whether anything was found
+    if (this.frame.form === 'confirm' && answer.intentId && Array.isArray(answer.resultIds) && !/^(yes|no)[.,]/i.test(answer.text)) {
+      answer.verdict ??= answer.resultIds.length > 0;
+      answer.text = `${answer.verdict ? 'Yes' : 'No'}. ${answer.text}`;
+    }
+    const asks = formLabel(this.frame.form);
     const notes = fixed.changes.map(([from, to]) => ({ label: 'Read as', value: `${from} → ${to}` }));
+    if (asks && answer.intentId) notes.push({ label: 'Asks', value: asks });
     if (corrected && prev && lastQuery) notes.unshift({ label: 'Instead of', value: `instead of “${lastQuery}”` });
     if (notes.length) answer.interpretation = [...notes, ...(answer.interpretation ?? [])];
     this.session.record(query, answer, before, this.turnOnSet);
@@ -163,6 +178,15 @@ export class FlatmapChat {
 
   /** Set while answering: the question refers to the current set (or corrects one that did). */
   private turnOnSet = false;
+  /** What the question being answered asks (form, kinds named, grammar words). */
+  private frame: Frame = parseFrame('');
+  /** Gene expression of every cell type of the map (query 34), fetched on first use. */
+  private geneExpression?: Promise<Map<string, { id: string; label: string }[]>>;
+
+  /** Grammar, not a name: prepositions, determiners, pronouns, …, and verbs no name on the map uses. */
+  private isGrammar(t: string): boolean {
+    return this.frame.grammar.has(t) || (this.frame.verbs.has(t) && !this.lexicon.hasWord(t));
+  }
   private carrySet = false;
 
   /**
@@ -206,10 +230,154 @@ export class FlatmapChat {
     const script = this.router.intent('connected_with_phenotype');
     if (script && focus.resultType !== 'Cell') {
       const exp = await this.execute(script, { pop: all.join(' ; '), phen: filters[filters.length - 1] }, 'set expansion');
-      if (exp.resultIds?.length) return { ...exp, text: `${none}\n${exp.text}`, interpretation: [...(base_.interpretation ?? []), { label: 'Then', value: `then: ${phenLabel} populations connected to them` }] };
+      if (exp.resultIds?.length) return { ...exp, verdict: false, text: `${none}\n${exp.text}`, interpretation: [...(base_.interpretation ?? []), { label: 'Then', value: `then: ${phenLabel} populations connected to them` }] };
     }
     // nothing found: the set and its filters stay as they were
     return { ...base_, text: none, resultIds: [] };
+  }
+
+  /**
+   * Gene expression of populations, or of the current set ("motoric populations with gene
+   * expression", "do they have gene expression?", "how many of them express Calca?").
+   * Populations carry no gene expression; cell types do. So the plan follows the schema graph:
+   * populations → the cell types sharing anatomical nodes with them (map index, query 36) → their
+   * gene expression (query 34, one request for the whole map). Undefined when the question isn't
+   * about gene expression, or names no populations or set to ask it of (then intents answer it).
+   */
+  private async planGeneExpression(mentions: Mention[], focus: Focus, refersToSet: boolean): Promise<Answer | undefined> {
+    const f = this.frame;
+    if (!f.concepts.some((c) => c.concept === 'GeneExpression')) return undefined;
+    const of = (t: string) => mentions.filter((m) => m.candidates[0].type === t);
+    if (of('Location').length || of('Nerve').length || of('Evidence').length) return undefined;
+    // particular genes ("Calca"): all IDs of the name (a gene has IDs in several species)
+    const geneIds = new Set(of('Attribute').flatMap((m) => m.candidates.filter((c) => c.type === 'Attribute').map((c) => c.iri)));
+    const geneWhat = geneIds.size ? [...new Set(of('Attribute').map((m) => m.candidates[0].label))].join(' or ') : 'genes';
+
+    // the subject: populations or cell types named, a phenotype group, or the current set
+    let ids: string[] = [], kind: 'Population' | 'Cell' = 'Population', label = '', newSet = true;
+    const phens = of('Phenotype').map((m) => m.candidates[0].iri);
+    if (of('Population').length) {
+      ids = of('Population').map((m) => m.candidates[0].iri);
+      label = ids.length === 1 ? '' : 'named populations';
+    } else if (of('Cell').length) {
+      if (f.form !== 'confirm' && f.form !== 'count' && !geneIds.size) return undefined;   // "what does npokb:1063 express" is an intent
+      ids = of('Cell').map((m) => m.candidates[0].iri); kind = 'Cell'; label = 'cell types';
+    } else if (refersToSet && (focus.resultIds?.length || focus.slots?.pop)) {
+      newSet = false;
+      if (focus.resultType === 'Cell' && focus.resultIds?.length) {
+        // "what do they express" lists each cell type's genes (an intent); yes/no, counts and particular genes are planned
+        if (f.form !== 'confirm' && f.form !== 'count' && !geneIds.size) return undefined;
+        ids = focus.resultIds; kind = 'Cell'; label = 'cell types';
+      }
+      else {
+        ids = focus.resultType !== 'Cell' && focus.resultIds?.length ? focus.resultIds : (focus.slots.pop ?? '').split(' ; ').filter(Boolean);
+        label = focus.setLabel ?? 'populations';
+      }
+    } else if (f.target === 'Population' || (phens.length && f.target !== 'Cell')) {
+      ids = this.index.populations().map((p) => p.id).filter((p) => phens.every((ph) => this.index.hasPhenotype(p, ph)));
+      label = phens.length ? `${combinedPhenotypeLabel(phens, (ph) => this.index.labelOf(ph))} populations` : 'populations on this map';
+    } else return undefined;
+    if (!ids.length) return undefined;
+    if (ids.length === 1 && kind === 'Population') label = this.index.popName(ids[0]);
+
+
+    // which cell types count for each subject
+    const cellsOf = new Map<string, string[]>();
+    if (kind === 'Cell') for (const c of ids) cellsOf.set(c, [c]);
+    else {
+      await this.cellPopulationsReady;
+      const missing = ids.filter((p) => !this.index.cellsOfPopulation(p) && this.index.hasCellsInPopulation(p) !== false);
+      let rows: Row[] = [];
+      if (missing.length) {
+        try { rows = await this.runIntent(this.router.intent('cells_of_population')!, { pop: missing.join(' ; ') }); }
+        catch (err) { return this.errorAnswer(this.router.intent('cells_of_population')!, { pop: missing.join(' ; ') }, 'plan', err); }
+      }
+      for (const p of ids) cellsOf.set(p, this.index.cellsOfPopulation(p)
+        ?? [...new Set(rows.filter((r) => r.path_id === p && r.cell_id).map((r) => r.cell_id!))]);
+    }
+    // (one request for the whole map, and only when some of the subject's cell types could express anything)
+    let genes = new Map<string, { id: string; label: string }[]>();
+    if ([...cellsOf.values()].some((c) => c.length)) try {
+      this.geneExpression ??= withTimeout(this.opts.queryTimeoutMs ?? QUERY_TIMEOUT_MS,
+        (signal) => this.opts.competency.run('34', { source_id: this.opts.mapUuid, type_id: [GENE_EXPRESSION] }, signal))
+        .then((rows) => {
+          const m = new Map<string, { id: string; label: string }[]>();
+          for (const r of rows) if (r.cell_id && r.feature_id) m.set(r.cell_id, [...(m.get(r.cell_id) ?? []), { id: r.feature_id, label: r.feature_label ?? r.feature_id }]);
+          return m;
+        });
+      genes = await this.geneExpression;
+    } catch (err) {
+      this.geneExpression = undefined;
+      return this.errorAnswer(this.router.intent('cell_attributes')!, {}, 'plan', err);
+    }
+    const expressed = (cell: string) => (genes.get(cell) ?? []).filter((g) => !geneIds.size || geneIds.has(g.id));
+    const hits = ids.filter((x) => cellsOf.get(x)!.some((c) => expressed(c).length));
+    // one gene in several species or as an indicator ("Calca", "CALCA", "Calca (indicator)") counts once
+    const geneName = (label: string) => label.replace(/\s*\(indicator\)$/i, '');
+    const topGenes = (cells: string[]) => {
+      const n = new Map<string, { name: string; cells: number }>();
+      for (const c of cells) for (const g of new Set(expressed(c).map((e) => geneName(e.label)))) {
+        const k = g.toLowerCase();
+        const e = n.get(k) ?? { name: g, cells: 0 };
+        e.cells++; n.set(k, e);
+      }
+      const sorted = [...n.values()].sort((a, b) => b.cells - a.cells || a.name.localeCompare(b.name));
+      return sorted.slice(0, 4).map((g) => g.name).join(', ') + (sorted.length > 4 ? `, … (${sorted.length} genes)` : '');
+    };
+
+    const N = ids.length;
+    const one = N === 1;
+    const the = one ? (kind === 'Cell' ? this.index.labelOf(ids[0]) : label) : `${newSet ? '' : 'the '}${N} ${label}`;
+    const confirm = f.form === 'confirm';
+    const path = schemaPath(kind, 'GeneExpression')!;
+    const interpretation = [
+      { label: 'Of', value: one ? the : `${N} ${kind === 'Cell' && focus.setLabel && !newSet ? focus.setLabel : label}` },
+      { label: 'Plan', value: describePath(kind, path) },
+      ...(geneIds.size ? [{ label: 'Genes', value: geneWhat }] : []),
+    ];
+    const lines: string[] = [];
+    let text: string;
+    if (hits.length) {
+      const how = kind === 'Cell' ? `express ${geneWhat}` : `share anatomical nodes with cell types that express ${geneWhat}`;
+      text = one ? `${the} ${kind === 'Cell' ? 'expresses' : 'shares anatomical nodes with cell types that express'} ${geneWhat}`
+        : `${hits.length === N ? `All ${N}` : `${hits.length} of the ${N}`} ${label} ${how}`;
+      for (const x of hits.slice(0, 15)) {
+        const cells = cellsOf.get(x)!.filter((c) => expressed(c).length);
+        lines.push(kind === 'Cell' ? `• ${this.index.labelOf(x)}: ${topGenes([x])}`
+          : `• ${this.index.popName(x)}: ${cells.length} cell type${cells.length > 1 ? 's' : ''} (${topGenes(cells)})`);
+      }
+      if (hits.length > 15) lines.push(`…and ${hits.length - 15} more.`);
+    } else {
+      text = one ? `${the} ${kind === 'Cell' ? `doesn't express ${geneWhat}` : `shares no nodes with cell types that express ${geneWhat}`}`
+        : `None of the ${N} ${label} ${kind === 'Cell' ? `express ${geneWhat}` : `share anatomical nodes with cell types that express ${geneWhat}`}`;
+      if (kind === 'Population' && ids.every((p) => !cellsOf.get(p)!.length)) {
+        const withCells = this.index.cellPopulations().map((p) => this.index.popName(p.id));
+        text += `. ${one ? 'It shares' : 'They share'} no nodes with any cell type`
+          + (this.index.cellSites?.length ? ` (cell types are recorded at ${this.index.cellSomaSites().map((x) => x.label).join(' and ') || 'only a few places'}`
+             + (withCells.length ? `, and share nodes with ${withCells.length} populations: ${withCells.slice(0, 5).join(', ')}${withCells.length > 5 ? ', …' : ''})` : ')') : '');
+      }
+    }
+    // populations don't carry gene expression: say what the answer went through
+    if (kind === 'Population') text += `.\n(Gene expression is recorded for cell types, not populations: ${describePath(kind, path)}.)`;
+    else text += hits.length ? ':' : '.';
+    if (kind === 'Population' && hits.length) text = text.replace(/\.\n\(/, ':\n' + lines.join('\n') + '\n(');
+    else if (lines.length) text += '\n' + lines.join('\n');
+    // a new set (a phenotype group, or all populations) is listed when nothing matched, so it can be followed up
+    const keep = confirm || !hits.length ? ids : hits;
+    if (newSet && !hits.length && kind === 'Population' && N > 1) {
+      text += `\n${populationAnswer(this.index, ids, `The ${N} ${label}`, {}).text}`;
+    }
+    const answer: Answer = {
+      text, intentId: 'gene_expression_of', verdict: hits.length > 0,
+      slots: kind === 'Cell' ? { cell: ids.join(' ; ') } : { pop: ids.join(' ; ') },
+      resultIds: keep, resultType: kind,
+      setLabel: keep === hits && hits !== ids ? `${label} with gene expression` : label,
+      highlight: { populations: kind === 'Population' ? keep : [], terms: [] },
+      interpretation,
+    };
+    if (keep === hits && hits.length !== N) { answer.setBase = { ids, label }; answer.setFilters = []; }
+    if (confirm && !/^(yes|no)[.,]/i.test(answer.text)) answer.text = `${hits.length ? 'Yes' : 'No'}. ${answer.text}`;
+    return answer;
   }
 
   private runIntent(intent: Intent, slots: Record<string, string>): Promise<Row[]> {
@@ -230,7 +398,7 @@ export class FlatmapChat {
     const changes: [string, string][] = [];
     const out = query.replace(/[A-Za-z]{4,}/g, (word) => {
       const t = normalize(word)[0];
-      if (!t || t.length < 4 || !loose.has(t) || this.isKnownWord(t)) return word;
+      if (!t || t.length < 4 || !loose.has(t) || this.isKnownWord(t) || this.frame.grammar.has(t)) return word;
       const max = t.length >= 8 ? 2 : 1;
       const prefix = (w: string) => { let n = 0; while (n < w.length && w[n] === t[n]) n++; return n; };
       let best: string | undefined, bestD = max + 1, tie = false;
@@ -317,7 +485,8 @@ export class FlatmapChat {
     let best: string[] = [], run: string[] = [];
     link.tokens.forEach((t, i) => {
       // numbers belong to the name ("kblad 1", not "kblad" and a stray "1")
-      const content = !covered.has(i) && !STOP.has(t) && !this.cueWords.has(t) && !this.session.isSessionWord(t)
+      // (grammar words, "within", "get", "these", are never part of a name)
+      const content = !covered.has(i) && !STOP.has(t) && !this.cueWords.has(t) && !this.session.isSessionWord(t) && !this.isGrammar(t)
         && (t.length >= 3 || (/^\d+$/.test(t) && run.length > 0));
       if (content) run.push(t); else { if (run.join(' ').length > best.join(' ').length) best = run; run = []; }
     });
@@ -419,6 +588,11 @@ export class FlatmapChat {
     const types = mentions.map((m) => m.candidates[0].type);
     const lastIntent = focus.intentId ? this.router.intent(focus.intentId) : undefined;
 
+    // 5b. Questions no single query answers, planned over the schema graph (planner.ts):
+    //     gene expression of populations goes through the cell types that share nodes with them
+    const planned = await this.planGeneExpression(mentions, focus, sig.pronoun || onSet);
+    if (planned) return planned;
+
     // 6. Follow-ups (rules; the same with or without an LLM)
     // 6a. Operations on the current set. Phenotypes alone filter it, in the browser, when the
     //     question refers to the set ("which of them are sensory?", "only the sympathetic ones")
@@ -435,6 +609,13 @@ export class FlatmapChat {
         const slot = Object.entries(lastIntent.slots).find(([, s]) => SLOT_ACCEPTS[s.type].includes(t));
         if (slot) return this.execute(lastIntent, { ...focus.slots, [slot[0]]: mentions[0].candidates[0].iri }, 'followup');
       }
+    }
+
+    // "how does keast 1 reach the bladder?": the answer is the population's route
+    const howPop = mentions.find((m) => m.candidates[0].type === 'Population');
+    if (this.frame.form === 'how' && howPop && !sig.setRef) {
+      const d = this.router.intent('describe_population');
+      if (d) return this.execute(d, { pop: howPop.candidates[0].iri }, 'how');
     }
 
     // 7. Route

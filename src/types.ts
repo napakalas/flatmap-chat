@@ -126,4 +126,6 @@ export interface Answer {
   resultIds?: string[];
   /** What resultIds are; default Population. */
   resultType?: 'Population' | 'Cell';
+  /** For a yes/no question: the answer (shown first, "Yes. …" / "No. …"). */
+  verdict?: boolean;
 }

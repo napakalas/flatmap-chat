@@ -26,6 +26,37 @@ const PREGANGLIONIC_UPSTREAM = /^4 preganglionic populations project onto them:\
 
 const DIALOGUES: Dialogue[] = [
   {
+    // grammar words never go to the name search, and gene expression is planned through cell types
+    name: 'motor populations with gene expression → their somas → do they have gene expression → within these, all cell types',
+    turns: [
+      // (no gene expression request: none of them shares nodes with a cell type)
+      { say: 'motoric populations with gene expression', intent: 'gene_expression_of',
+        text: /^None of the 12 motor populations share anatomical nodes with cell types that express genes\. They share no nodes with any cell type .*\n\(Gene expression is recorded for cell types, not populations: populations → cell types \(query 36\) → gene expression \(query 34\)\.\)\nThe 12 motor populations:\n• kblad 9/ },
+      { say: 'Where are their somas?', intent: 'soma_of', text: /^kblad 9 soma: lamina IX/ },
+      { say: 'do they have gene expression', intent: 'gene_expression_of', local: true, text: /^No\. None of the 12 motor populations/ },
+      { say: 'within these populations, get all cell types', intent: 'cells_of_population', local: true,
+        text: /^No cell types share anatomical nodes with the 12 populations/, noText: /isn't on this map/ },
+    ],
+  },
+  {
+    name: 'sensory populations with gene expression → how many of them express Calca → a yes/no about one population',
+    turns: [
+      { say: 'sensory populations with gene expression', intent: 'gene_expression_of',
+        text: /^16 of the 61 sensory populations share anatomical nodes with cell types that express genes:\n• pain2 6: 154 cell types \(CALCA, PIEZO2, .*\(83 genes\)\)\n/ },
+      { say: 'how many of them express Calca', intent: 'gene_expression_of', text: /^All 16 sensory populations with gene expression share anatomical nodes with cell types that express C[Aa][Ll][Cc][Aa]:/ },
+      { say: 'does pain1 1 have gene expression', intent: 'gene_expression_of', slots: { pop: 'pain1:1' }, text: /^Yes\. pain1 1 shares anatomical nodes with cell types that express genes/ },
+    ],
+  },
+  {
+    name: 'question forms: yes/no over a set of cell types, a yes/no that finds nothing, and how',
+    turns: [
+      { say: 'which cell types are in the dorsal root ganglion', intent: 'cells_at_location' },
+      { say: 'do they express Trpv1', intent: 'gene_expression_of', text: /^Yes\. 4 of the 161 cell types express Trpv1:/ },
+      { say: 'is there any cell type in the liver', intent: 'cells_at_location', text: /^No\. No cell types are recorded at the liver/ },
+      { say: 'how does keast 1 reach the bladder', intent: 'describe_population', slots: { pop: 'ilxtr:neuron-type-keast-1' } },
+    ],
+  },
+  {
     name: 'bladder → "which ones preganglion" (word form) → correction → their somas',
     turns: [
       { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER }, text: /^Found 6 populations terminating in urinary bladder:/ },
@@ -137,7 +168,7 @@ const DIALOGUES: Dialogue[] = [
       { select: { id: 'pain1:1', type: 'Population' }, say: 'Tell me about this', intent: 'describe_population', slots: { pop: 'pain1:1' },
         text: /^pain1 1 \(neuron type pain1 1, sensory\)/ },
       { say: 'does it have cell types?', intent: 'cells_of_population', slots: { pop: 'pain1:1' },
-        text: /^161 cell types share anatomical nodes with pain1 1:\n• 5 share 3 nodes \(dorsal root ganglion, lamina I of gray matter of spinal cord, skin of body\): DRG CGRP-alpha \(Qi2024\), .*\n• 4 share 2 nodes \(dorsal root ganglion, skin of body\): .*\n• 152 share only the dorsal root ganglion\n/ },
+        text: /^Yes\. 161 cell types share anatomical nodes with pain1 1:\n• 5 share 3 nodes \(dorsal root ganglion, lamina I of gray matter of spinal cord, skin of body\): DRG CGRP-alpha \(Qi2024\), .*\n• 4 share 2 nodes \(dorsal root ganglion, skin of body\): .*\n• 152 share only the dorsal root ganglion\n/ },
       // after a list of cells, "it" is still the population
       { say: 'what cell types does it have', intent: 'cells_of_population', slots: { pop: 'pain1:1' } },
     ],

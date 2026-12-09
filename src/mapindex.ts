@@ -23,6 +23,8 @@ export interface MapIndexData {
   cellSites?: CellSite[];
   /** Neuron populations sharing nodes with cell precisions, and how many (query 36); absent until loaded. */
   cellPopulations?: Record<string, number>;
+  /** The same as cell IDs: population -> cell precisions sharing nodes with it (absent in older caches). */
+  cellPopulationCells?: Record<string, string[]>;
 }
 
 /** A structure with cell precisions, and how many have a node of a given role there. */
@@ -106,6 +108,12 @@ export class MapIndex {
   /** Does this population share nodes with any cell precision? (undefined when not known yet) */
   hasCellsInPopulation(id: string): boolean | undefined {
     return this.data.cellPopulations ? id in this.data.cellPopulations : undefined;
+  }
+
+  /** Cell precisions sharing nodes with a population (undefined when not loaded, or an older cache). */
+  cellsOfPopulation(id: string): string[] | undefined {
+    if (!this.data.cellPopulationCells) return undefined;
+    return this.data.cellPopulationCells[id] ?? [];
   }
 
   /** "dorsal root ganglion (161, soma), trigeminal ganglion (62, soma), ..." */
@@ -211,10 +219,10 @@ export async function loadCellSites(cq: CompetencyClient, index: MapIndex, signa
 
 /**
  * Which neuron populations share anatomical nodes with cell precisions (query 36 with all the
- * map's populations), as population -> number of cell precisions. For now only a few sensory
+ * map's populations), as population -> the cell precisions. For now only a few sensory
  * populations do (those with a node at the dorsal root or trigeminal ganglion itself).
  */
-export async function loadCellPopulations(cq: CompetencyClient, index: MapIndex, signal?: AbortSignal): Promise<Record<string, number>> {
+export async function loadCellPopulations(cq: CompetencyClient, index: MapIndex, signal?: AbortSignal): Promise<Record<string, string[]>> {
   const pops = index.populations().map((p) => p.id);
   if (!pops.length || !index.hasCells()) return {};
   const rows = await cq.run('36', { source_id: index.sourceId, path_id: pops }, signal);
@@ -225,7 +233,7 @@ export async function loadCellPopulations(cq: CompetencyClient, index: MapIndex,
     s.add(r.cell_id);
     cells.set(r.path_id, s);
   }
-  return Object.fromEntries([...cells].map(([p, s]) => [p, s.size]));
+  return Object.fromEntries([...cells].map(([p, s]) => [p, [...s]]));
 }
 
 const normalizeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();

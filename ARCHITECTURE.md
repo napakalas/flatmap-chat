@@ -1,6 +1,6 @@
 # flatmap-chat: architecture
 
-Status: draft 9 (2026-12-09). Describes the code as it is in this repository, then what is planned.
+Status: draft 10 (2026-12-10). Describes the code as it is in this repository, then what is planned.
 
 ## 1. Goal
 
@@ -22,7 +22,9 @@ flatmapvuer (browser)                                     │ one request per qu
 ┌──────────────────────────────────────────────────────┐  │
 │ FlatmapChat.vue  panel: messages, buttons, highlight  │  │
 │   └─ FlatmapChat (chat.ts)                            │  │
+│        frame.ts     question form, kinds, grammar     │  │
 │        lexicon.ts   names → IDs (+ typo matching)     │  │
+│        planner.ts   schema graph for multi-step asks  │  │
 │        router.ts    question → intent + slots         │  │
 │        session.ts   follow-ups, map selection         │  │
 │        executor.ts  intent → competency query(ies) ───┼──┘
@@ -37,6 +39,8 @@ flatmapvuer (browser)                                     │ one request per qu
 | `catalog/intents.json` | 37 intents: cue words, examples, slots, executor, answer template |
 | `src/vocabulary.ts` | fixed vocabulary: phenotype concepts → SCKAN phenotype IDs, species, node roles |
 | `src/mapindex.ts` | the map's names (query 42), where cell types are (query 35), which populations share nodes with them (query 36) |
+| `src/frame.ts` | what a question asks, from its wording: form (list, where, how many, yes/no, how), negation, kinds named in order and which are constraints, and which words are grammar (part-of-speech tags from `compromise`) |
+| `src/planner.ts` | the schema graph: which kinds of thing the knowledge connects and the query behind each connection; shortest paths for questions no single query answers |
 | `src/lexicon.ts` | name linking: longest match, synonym policy, typo matching, edit distance |
 | `src/router.ts` | rule-based intent scoring and slot filling |
 | `src/session.ts` | focus (last intent, slots, the current set), map selection, set references, corrections |
@@ -54,8 +58,10 @@ open map ──► query 42: all names of the map (~0.15 s, cached per map in se
           ─► background: query 35 (where cell types are, ~1 s), then query 36
              (populations sharing nodes with cell types, ~2.4 s); both cached
 
-question ─► correct typos in question words
-         ─► link names (lexicon); unknown content words → query 41 (search by name)
+question ─► frame: form, kinds named, grammar words (compromise)
+         ─► correct typos in question words
+         ─► link names (lexicon); unknown nouns and adjectives → query 41 (search by name)
+         ─► multi-step questions → planner (schema graph)
          ─► follow-up rules (session) or map selection ("this")
          ─► route to an intent (rules), fill its slots
          ─► executor: 0, 1 or a few competency queries (time limit 8 s)
@@ -89,12 +95,19 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
   - Names have their own typo matching, which never changes numbers ("gastint 1" ≠ "gastint 10").
   - Other words of 4+ letters that are not question words, words of a map name or session words are corrected to the closest question word (edit distance 1, or 2 from 8 letters; same first letter; left alone if two words are equally close). 4-letter words only become function words ("wich" → which).
   - The answer shows what was read ("inervate → innervate").
+- **Grammar is never a name.** Words tagged as prepositions, determiners, conjunctions, pronouns, question words, copulas, auxiliaries or negation by `compromise` (`compromise/two`, a rule-based tagger, ~270 KB, no download) never go to the name search, and nor do verbs and adverbs unless a name on the map uses the word. Before, "within these populations, get all cell types" searched the map for "within".
 - **Unknown words → query 41.** Best hit: an exact name; otherwise the shortest label with the words as its head noun ("bladder" → urinary bladder). Still ambiguous → buttons to choose.
 - **Routing.** Each intent scores by its cue words, counted only outside recognised names ("nerve" in "bladder nerve" is part of the name), and by whether its slots can be filled.
 - **A name on its own** ("bladder", "keast 1", "Calca", "sympathetic") ties every intent, so the chat gives an overview for that kind of name instead of guessing, with the specific questions as buttons. "neurons" alone summarises the map.
 - **Word forms** of the phenotype vocabulary are generated, not listed: plural, without "-ic" when that leaves a long word ("preganglion"), and the adverb ("sympathetically").
 - **IDs not on the map** are named with query 39: "UBERON:0005441 (external intercostal muscle) is in SCKAN but not on this map".
 - **Species.** The map's own species in a question is ignored. Another species opens a species comparison (query 16) if the question asks for differences; otherwise the chat suggests that species' map.
+- **The question's frame** (`frame.ts`), read from wording alone:
+  - **form:** list, where, how many, yes/no ("do / does / is / are / has / can …" first), how, describe. A yes/no answer starts with "Yes." or "No.", then the evidence; "how does keast 1 reach the bladder?" answers with the route.
+  - **kinds named, in order:** population, cell type, nerve, soma, gene expression; a kind after "with", "having", "that express", … is a constraint ("motoric populations *with gene expression*"), the first other one is the target.
+  - **negation**, kept for later use.
+  - The form is shown as an "Asks" tag.
+- **The schema graph** (`planner.ts`) lists which kinds connect and through which query: populations ↔ cell types (36/37), cell types → gene expression (34), populations → soma, places, nerves (43), cell types → places (35). When a question's subject and target aren't directly connected, the chat follows the shortest path and says so. First use: **gene expression of populations**. Populations carry no gene expression; cell types do. So "do they have gene expression?" goes populations → cell types sharing nodes (from the map index) → their genes (query 34 once for the whole map, cached), and answers per population with the genes found, or "No. None of the 12 motor populations …, they share no nodes with any cell type (cell types are recorded at dorsal root ganglion and trigeminal ganglion …)". It handles particular genes ("how many of them express Calca?", merging a gene's spellings and species) and yes/no over a set of cell types ("do they express Trpv1?"). Intents stay the shortcuts for one-step questions.
 
 ## 6. Answering
 
@@ -145,7 +158,9 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
 
 ## 8. Future development
 
-### 8.1 Multi-step questions as scripts
+### 8.1 Multi-step questions as scripts and plans
+
+Two complementary routes: **scripts** are fixed plans in the catalog for questions whose shape is known in advance; the **planner** (section 5) finds a path through the schema graph when a question links kinds that no single query connects. The planner so far handles gene expression; next are populations ↔ attributes other than genes, and yes/no over places ("does keast 1 innervate the bladder?").
 
 *Built:* the `script` executor kind and the first script, `connected_with_phenotype` (below); used to expand an empty filter and for "which X neurons project onto them?".
 
@@ -213,8 +228,9 @@ Local competency database; rat `3c59e06f-…` and pig `e23fe22d-…`, both on SC
 | | rat | pig |
 |---|---|---|
 | query 42 (names) | 1,357 terms (545 with synonyms) | 1,360 terms (546 with synonyms) |
-| a question | usually 0–1 requests (2 with a fallback or intersection), 0.1–0.4 s | same |
+| a question | usually 0–1 requests (2 with a fallback or intersection), 0.1–0.4 s; gene expression for the whole map once (~0.05 s) | same |
+| bundle | 445 kB (167 kB gzip), of which ~270 kB is the `compromise` tagger | |
 | eval (`eval/questions.jsonl`, 42 questions) | 41/42 | 41/42 (gastint 1 is on neither map) |
-| tests | 47, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
+| tests | 52, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
 
 Re-record the fixtures against a server with `CQ_SERVER=<url> npm test`. The eval questions are a smoke test, not an accuracy figure.

@@ -39,5 +39,8 @@
   "sideEffects": [
     "*.css",
     "*.vue"
-  ]
+  ],
+  "dependencies": {
+    "compromise": "^14.21.0"
+  }
 }

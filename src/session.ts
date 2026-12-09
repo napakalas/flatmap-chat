@@ -74,7 +74,12 @@ export class Session {
     if (this.state.turns.length > 50) this.state.turns.shift();
     this.state.previous = { focus: before ?? this.state.focus, onSet };
     if (answer.intentId) {
-      const newSet = !!answer.resultIds?.length;
+      // an answer about the same members ("where are their somas?") keeps the set as it was
+      const prev = this.state.focus;
+      const same = !!answer.resultIds?.length && !answer.setLabel && !answer.setBase && answer.resultIds.length === prev.resultIds?.length
+        && (answer.resultType ?? 'Population') === (prev.resultType ?? 'Population')
+        && answer.resultIds.every((id) => prev.resultIds.includes(id));
+      const newSet = !!answer.resultIds?.length && !same;
       this.state.focus = {
         intentId: answer.intentId,
         slots: { ...(answer.slots ?? {}) },
