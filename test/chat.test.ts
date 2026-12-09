@@ -171,7 +171,7 @@ test('cell precisions: at a location (35), of a population (36), what they expre
   assert.equal(a.resultType, 'Cell');
   const b = await rat.chat.ask('which cell types make up pain2 6');
   assert.equal(b.intentId, 'cells_of_population');
-  assert.match(b.text, /shares: dorsal root ganglion/);
+  assert.match(b.text, /^161 cell types share anatomical nodes with pain2 6:\n• 9 share 2 nodes \(dorsal root ganglion, skin of body\): .*\n• 152 share only the dorsal root ganglion\n/);
   const c = await rat.chat.ask('what do they express');
   assert.equal(c.intentId, 'cell_attributes');
 });

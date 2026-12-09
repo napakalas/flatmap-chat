@@ -250,6 +250,28 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
         }
         return { ...base, text: `No cell precisions ${rel}.`, resultIds: [], resultType: 'Cell' };
       }
+      if (intent.id === 'cells_of_population') {
+        // Group by what is shared: sharing only a generic soma site (the dorsal root ganglion,
+        // where every cell type of the map is) says little; sharing terminals as well says more.
+        const groups = new Map<string, string[]>();          // shared nodes (sorted) -> cells
+        for (const [id, nodes] of byCell) {
+          const key = [...nodes].filter(Boolean).sort().join(' + ');
+          groups.set(key, [...(groups.get(key) ?? []), id]);
+        }
+        const ordered = [...groups].sort((a, b) => b[0].split(' + ').length - a[0].split(' + ').length || a[1].length - b[1].length);
+        const ids = ordered.flatMap(([, cells]) => cells);
+        const top = ordered[0][0].split(' + ').length;
+        const parts = ordered.map(([nodes, cells], i) => {
+          const list = nodes.split(' + ');
+          const s_ = cells.length > 1 ? '' : 's';
+          const names = cells.length <= 8 || i === 0 ? `: ${cells.slice(0, 12).map((c) => index.labelOf(c)).join(', ')}${cells.length > 12 ? ', …' : ''}` : '';
+          if (list.length === 1 && top > 1) return `• ${cells.length} share${s_} only the ${list[0]}`;
+          return `• ${cells.length} share${s_} ${list.length > 1 ? `${list.length} nodes (${list.join(', ')})` : `the ${list[0]}`}${names}`;
+        });
+        const total = `${ids.length} cell type${ids.length > 1 ? 's' : ''} share${ids.length > 1 ? '' : 's'} anatomical nodes with ${subject}`;
+        return { ...base, resultIds: ids, resultType: 'Cell',
+                 text: `${total}:\n${parts.join('\n')}\nShared nodes suggest, but do not prove, that a cell type belongs to a population; sharing more of them is a closer match.` };
+      }
       const ids = [...byCell.keys()];
       const lines = ids.slice(0, MAX_LIST).map((id) => {
         const why = [...byCell.get(id)!].filter(Boolean);

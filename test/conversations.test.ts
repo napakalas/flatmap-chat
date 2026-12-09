@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { loadChat } from '../scripts/load.ts';
 
 type Turn = {
+  /** a feature clicked on the map before this turn */
+  select?: { id: string; type: 'Population' | 'Location' | 'Cell' };
   say: string;
   intent?: string;
   slots?: Record<string, string>;
@@ -130,6 +132,17 @@ const DIALOGUES: Dialogue[] = [
     ],
   },
   {
+    name: 'map selection → "tell me about this" → "does it have cell types?" ranks by what is shared',
+    turns: [
+      { select: { id: 'pain1:1', type: 'Population' }, say: 'Tell me about this', intent: 'describe_population', slots: { pop: 'pain1:1' },
+        text: /^pain1 1 \(neuron type pain1 1, sensory\)/ },
+      { say: 'does it have cell types?', intent: 'cells_of_population', slots: { pop: 'pain1:1' },
+        text: /^161 cell types share anatomical nodes with pain1 1:\n• 5 share 3 nodes \(dorsal root ganglion, lamina I of gray matter of spinal cord, skin of body\): DRG CGRP-alpha \(Qi2024\), .*\n• 4 share 2 nodes \(dorsal root ganglion, skin of body\): .*\n• 152 share only the dorsal root ganglion\n/ },
+      // after a list of cells, "it" is still the population
+      { say: 'what cell types does it have', intent: 'cells_of_population', slots: { pop: 'pain1:1' } },
+    ],
+  },
+  {
     name: 'a correction with nothing to correct is just a question',
     turns: [
       { say: 'actually, which neurons innervate the bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER } },
@@ -144,6 +157,7 @@ for (const d of DIALOGUES) {
     chat.session.state.previous = undefined;
     for (const [i, t] of d.turns.entries()) {
       const where = `turn ${i + 1} "${t.say}"`;
+      if (t.select) chat.session.select(t.select.id, t.select.type);
       const before = cq.calls.length;
       const a = await chat.ask(t.say);
       if (t.intent) assert.equal(a.intentId, t.intent, `${where}: intent (answer: ${a.text.split('\n')[0]})`);

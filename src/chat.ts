@@ -458,6 +458,15 @@ export class FlatmapChat {
       }
     }
 
+    // "it" / "its" with nothing in the previous results that fits ("does it have cell types?"
+    // after a description, an error or a list of cells): the current subject
+    if (sig.pronoun && !sig.setRef && !mentions.length && Object.keys(focus.slots ?? {}).length) {
+      const ctx = await this.router.route(L, focus.slots);
+      const fit = ctx.candidates.find((c) => c.cueHits && c.score >= MIN_SCORE
+        && Object.keys(c.intent.slots).some((k) => k in focus.slots));
+      if (fit) return this.execute(fit.intent, fit.slots, 'context');
+    }
+
     // A question that names nothing ("what nerves are related?", "where is the soma?") is about
     // the current subject: fill its name from the last question (kblad 12, the bladder, ...)
     // (not when it refers to the set: "which ones …" is about the results, not the subject)
