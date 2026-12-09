@@ -79,13 +79,13 @@ export interface Intent {
  * One step of a script. A query step's params map competency parameters to "$slot" (a slot of
  * the question) or "$step.column" (the distinct values of a column of an earlier step's rows).
  * Operation steps work on an earlier step's rows, in code:
- *   select:    keep rows whose column compares with a value (eq, ne, lt, gt)
+ *   select:    keep rows whose column compares with a value (eq, ne, lt, gt; in: one of a comma list)
  *   phenotype: keep rows whose population column has the phenotype in "$slot"
  * The script's result is the last step's rows.
  */
 export type ScriptStep =
   | { id: string; query: string; params: Record<string, string> }
-  | { id: string; op: 'select'; from: string; column: string; cmp: 'eq' | 'ne' | 'lt' | 'gt'; value: string }
+  | { id: string; op: 'select'; from: string; column: string; cmp: 'eq' | 'ne' | 'lt' | 'gt' | 'in'; value: string }
   | { id: string; op: 'phenotype'; from: string; column: string; phen: string };
 
 export interface Catalog { version: number; intents: Intent[]; }
@@ -110,6 +110,9 @@ export interface Answer {
   text: string;
   /** For a list: what the list is ("populations terminating in urinary bladder"), so follow-ups can refer to it. */
   setLabel?: string;
+  /** For a filtered list: the list it was filtered from, and the phenotype filters applied to it. */
+  setBase?: { ids: string[]; label?: string };
+  setFilters?: string[];
   intentId?: string;
   slots?: Record<string, string>;
   rows?: Row[];

@@ -12,6 +12,9 @@ export interface Focus {
   resultIds: string[];
   resultType?: 'Population' | 'Cell';
   setLabel?: string;
+  /** the set before any phenotype filter, and the filters applied to it (the current set = base ∩ filters) */
+  base?: { ids: string[]; label?: string };
+  filters?: string[];
 }
 
 export interface SessionState {
@@ -31,7 +34,7 @@ const FOLLOW_START = ['and', 'what about', 'how about', 'also', 'only', 'just'];
 // (tokens are normalised, so "ones" arrives as "one": "which ones", "which one")
 const SET_WORDS = new Set(['they', 'them', 'those', 'these', 'their', 'ones', 'one', 'among', 'above']);
 /** A correction of the previous question ("I mean …", "no, …", "actually …"). */
-const CORRECTION_WORDS = new Set(['mean', 'meant', 'nope', 'actually', 'sorry', 'rather', 'said']);
+const CORRECTION_WORDS = new Set(['mean', 'meant', 'nope', 'actually', 'sorry', 'rather', 'said', 'instead', 'now']);
 const CORRECTION = /^\s*(?:i\s+mean[t]?|no|nope|actually|sorry|rather|i\s+said)\b[\s,:;.!-]*/i;
 
 /** The question without its correction prefix, or undefined if it isn't a correction. */
@@ -78,7 +81,14 @@ export class Session {
         resultIds: newSet ? answer.resultIds! : this.state.focus.resultIds,
         resultType: newSet ? answer.resultType ?? 'Population' : this.state.focus.resultType,
         setLabel: newSet ? answer.setLabel ?? setLabelOf(answer.text) : this.state.focus.setLabel,
+        base: newSet ? undefined : this.state.focus.base,
+        filters: newSet ? undefined : this.state.focus.filters,
       };
+      if (newSet) {
+        // a filtered list keeps the list it came from; any other list is its own base
+        this.state.focus.base = answer.setBase ?? { ids: answer.resultIds!, label: this.state.focus.setLabel };
+        this.state.focus.filters = answer.setBase ? answer.setFilters ?? [] : [];
+      }
     }
   }
 

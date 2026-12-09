@@ -13,7 +13,7 @@ import { Executor, type CompetencyClient } from './executor.ts';
 import { buildAnswer, populationAnswer } from './answers.ts';
 import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, termsFromRows, type MapIndexData, type TermKind } from './mapindex.ts';
 import { Session, stripCorrection, type Focus, type SessionState } from './session.ts';
-import { SPECIES, sameSpecies } from './vocabulary.ts';
+import { PHENOTYPES, SPECIES, phenotypeConcept, sameSpecies } from './vocabulary.ts';
 import type { LLMAdapter } from './llm/adapter.ts';
 
 export interface ChatOptions {
@@ -166,37 +166,50 @@ export class FlatmapChat {
   private carrySet = false;
 
   /**
-   * Filter the current set by phenotype, in the browser ("which of them are sensory?"). If none
-   * has it, say what they are instead, and look along forward connections for populations that
-   * do have it (the connected_with_phenotype script): preganglionic neurons don't end in organs,
-   * but they project onto the postganglionic ones that do.
+   * Filter the current set by phenotype, in the browser ("which of them are sensory?"). Filters
+   * apply to the base set (what the question found): a phenotype that can't co-occur with a
+   * current filter replaces it ("only the sympathetic ones", then "now the parasympathetic
+   * ones"), one that overlaps narrows ("… the preganglionic ones" → sympathetic preganglionic),
+   * and "instead" replaces all. If none has it, say what they are instead, and look along forward
+   * connections for populations that do (the connected_with_phenotype script): preganglionic
+   * neurons don't end in organs, but they project onto the postganglionic ones that do.
    */
-  private async filterSet(focus: Focus, phens: string[]): Promise<Answer> {
-    const all = focus.resultIds ?? [];
-    const ids = all.filter((p) => phens.every((ph) => this.index.hasPhenotype(p, ph)));
-    const phenLabel = phens.map((ph) => this.index.labelOf(ph)).join(' ');
-    const what = focus.setLabel ?? 'previous results';
-    const slots = { ...focus.slots, phen: phens[phens.length - 1] };
-    const base: Partial<Answer> = {
+  private async filterSet(focus: Focus, phens: string[], replaceAll = false): Promise<Answer> {
+    const base = focus.base ?? { ids: focus.resultIds ?? [], label: focus.setLabel };
+    let filters = replaceAll ? [] : [...(focus.filters ?? [])];
+    for (const ph of phens) {
+      filters = filters.filter((f) => f !== ph && !disjointPhenotypes(f, ph));
+      filters.push(ph);
+    }
+    const all = base.ids;
+    const ids = all.filter((p) => filters.every((ph) => this.index.hasPhenotype(p, ph)));
+    const phenLabel = combinedPhenotypeLabel(filters, (ph) => this.index.labelOf(ph));
+    const what = base.label ?? 'previous results';
+    const slots = { ...focus.slots, phen: filters[filters.length - 1] };
+    const setInfo = { setBase: base, setFilters: filters };
+    const base_: Partial<Answer> = {
       intentId: focus.intentId, slots,
       interpretation: [{ label: 'Of', value: `of the ${all.length} ${what}` }, { label: 'Filter', value: phenLabel }],
     };
     if (ids.length) {
-      return { ...populationAnswer(this.index, ids, `${ids.length} of the ${all.length} ${what} ${ids.length === 1 ? 'is' : 'are'} ${phenLabel}`, base),
-               setLabel: `${phenLabel} ${what}` };
+      const head = ids.length === all.length
+        ? `${all.length === 1 ? 'The' : `All ${all.length}`} ${what} ${all.length === 1 ? 'is' : 'are'} ${phenLabel}`
+        : `${ids.length} of the ${all.length} ${what} ${ids.length === 1 ? 'is' : 'are'} ${phenLabel}`;
+      return { ...populationAnswer(this.index, ids, head, base_), setLabel: `${phenLabel} ${what}`, ...setInfo };
     }
     // none: what they are, then the populations with the phenotype connected to them
     const kinds = new Map<string, number>();
     for (const p of all) { const k = this.index.mainPhenotype(p) ?? 'unclassified'; kinds.set(k, (kinds.get(k) ?? 0) + 1); }
-    const are = [...kinds].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`);
+    const are = [...kinds].sort((x, y) => y[1] - x[1]).map(([k, n]) => `${n} ${k}`);
     const none = `None of the ${all.length} ${what} ${all.length === 1 ? 'is' : 'are'} ${phenLabel}`
       + ` (${all.length === 1 ? 'it is' : 'they are'} ${are.length > 1 ? `${are.slice(0, -1).join(', ')} and ${are[are.length - 1]}` : are[0]}).`;
     const script = this.router.intent('connected_with_phenotype');
     if (script && focus.resultType !== 'Cell') {
-      const exp = await this.execute(script, { pop: all.join(' ; '), phen: phens[phens.length - 1] }, 'set expansion');
-      if (exp.resultIds?.length) return { ...exp, text: `${none}\n${exp.text}`, interpretation: [...(base.interpretation ?? []), { label: 'Then', value: `then: ${phenLabel} populations connected to them` }] };
+      const exp = await this.execute(script, { pop: all.join(' ; '), phen: filters[filters.length - 1] }, 'set expansion');
+      if (exp.resultIds?.length) return { ...exp, text: `${none}\n${exp.text}`, interpretation: [...(base_.interpretation ?? []), { label: 'Then', value: `then: ${phenLabel} populations connected to them` }] };
     }
-    return { ...base, text: none, resultIds: [] };
+    // nothing found: the set and its filters stay as they were
+    return { ...base_, text: none, resultIds: [] };
   }
 
   private runIntent(intent: Intent, slots: Record<string, string>): Promise<Row[]> {
@@ -304,7 +317,8 @@ export class FlatmapChat {
     let best: string[] = [], run: string[] = [];
     link.tokens.forEach((t, i) => {
       // numbers belong to the name ("kblad 1", not "kblad" and a stray "1")
-      const content = !covered.has(i) && !STOP.has(t) && !this.cueWords.has(t) && (t.length >= 3 || (/^\d+$/.test(t) && run.length > 0));
+      const content = !covered.has(i) && !STOP.has(t) && !this.cueWords.has(t) && !this.session.isSessionWord(t)
+        && (t.length >= 3 || (/^\d+$/.test(t) && run.length > 0));
       if (content) run.push(t); else { if (run.join(' ').length > best.join(' ').length) best = run; run = []; }
     });
     if (run.join(' ').length > best.join(' ').length) best = run;
@@ -412,7 +426,7 @@ export class FlatmapChat {
     // (a question about connections, "which preganglionic ones project onto them?", goes to 6c)
     if (setIds.length && focus.resultType !== 'Cell' && types.length && types.every((t) => t === 'Phenotype')
         && (onSet || sig.followStart || !hasCue(L, this.router)) && !hasCue(L, this.router, 'connected_with_phenotype')) {
-      return this.filterSet(focus, mentions.map((m) => m.candidates[0].iri));
+      return this.filterSet(focus, mentions.map((m) => m.candidates[0].iri), link.tokens.some((t) => t === 'instead' || t === 'rather'));
     }
     if (lastIntent) {
       // 6b. "what about X": the same question about another name of the same kind
@@ -648,6 +662,28 @@ function isAmbiguous(m: Mention): boolean {
 
 function replaceSpan(link: LinkResult, m: Mention, label: string): string {
   return [...link.tokens.slice(0, m.start), label, ...link.tokens.slice(m.end)].join(' ');
+}
+
+/**
+ * The name of several phenotype filters together: a known concept when they amount to one
+ * (parasympathetic + postganglionic = "parasympathetic postganglionic"), else the names joined.
+ */
+function combinedPhenotypeLabel(filters: string[], label: (id: string) => string): string {
+  if (filters.length > 1) {
+    const sets = filters.map((f) => phenotypeConcept(f)?.ids);
+    if (sets.every(Boolean)) {
+      const both = sets.reduce((a, b) => a!.filter((x) => b!.includes(x)))!;
+      const named = PHENOTYPES.find((p) => p.ids.length === both.length && p.ids.every((x) => both.includes(x)));
+      if (named) return named.label;
+    }
+  }
+  return filters.map(label).join(' ');
+}
+
+/** Two phenotype concepts no population can have together (sympathetic / parasympathetic). */
+function disjointPhenotypes(a: string, b: string): boolean {
+  const ia = phenotypeConcept(a)?.ids, ib = phenotypeConcept(b)?.ids;
+  return !!ia && !!ib && !ia.some((x) => ib.includes(x));
 }
 
 function hasCue(link: LinkResult, router: Router, only?: string): boolean {

@@ -64,8 +64,8 @@ const DIALOGUES: Dialogue[] = [
     turns: [
       { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
       { say: 'which of them are sensory', text: /^2 of the 6 populations terminating in urinary bladder are sensory:\n• kblad 10: .*\n• kblad 11: /, local: true },
-      // ... and the filtered list is the new set
-      { say: 'only the sympathetic ones', text: /^None of the 2 sensory populations terminating in urinary bladder are sympathetic \(they are 2 sensory\)\./ },
+      // ... a phenotype that can't go with "sensory" switches the filter, on the 6 (not on the 2 sensory)
+      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic:/, local: true },
     ],
   },
   {
@@ -73,6 +73,32 @@ const DIALOGUES: Dialogue[] = [
     turns: [
       { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
       { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic:/, local: true },
+    ],
+  },
+  {
+    name: 'T1: filters switch on the base set ("now the parasympathetic ones"), and narrow when they overlap',
+    turns: [
+      { say: 'Which neurons have their soma in the T1 segment of thoracic spinal cord?', intent: 'populations_soma_in', slots: { loc: 'UBERON:0006457' },
+        text: /^Found 5 populations with soma in T1 segment of thoracic spinal cord:/ },
+      { say: 'Only the sympathetic ones', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic:/, local: true },
+      // sympathetic and parasympathetic can't co-occur: the filter is replaced, on the 5 found in T1
+      { say: 'now the parasympathetic ones',
+        text: /^None of the 5 populations with soma in T1 segment of thoracic spinal cord are parasympathetic \(they are 5 sympathetic preganglionic\)\.$/ },
+      // back to sympathetic, then narrow: sympathetic and preganglionic overlap
+      { say: 'and the sympathetic ones', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic:/, local: true },
+      { say: 'which of them are preganglionic', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic preganglionic:/, local: true },
+    ],
+  },
+  {
+    name: 'bladder: narrow, switch one filter, keep the compatible one, then "instead"',
+    turns: [
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
+      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic:/, local: true },
+      { say: 'which of them are postganglionic', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic postganglionic:/, local: true },
+      // parasympathetic replaces sympathetic; postganglionic stays
+      { say: 'now the parasympathetic ones', text: /^1 of the 6 populations terminating in urinary bladder is parasympathetic postganglionic:\n• kblad 1: /, local: true },
+      // "instead" replaces all filters
+      { say: 'the sensory ones instead', text: /^2 of the 6 populations terminating in urinary bladder are sensory:/, local: true },
     ],
   },
   {

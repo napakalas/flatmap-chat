@@ -110,13 +110,17 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
 - **Fallbacks.** An intent with a fallback runs both at once; the fallback answers if the primary finds nothing or hasn't answered after 3 s (`connections_between`: query 5, then 43 ∩ 43).
 - **Time limit.** Every request is aborted after 8 s (name search 4 s), and the chat offers faster related questions.
 - **Follow-ups: the current set.** Every list answer becomes the current set, with what it is ("populations terminating in urinary bladder"). A follow-up either works on the set or starts a new subject:
-  - **filter** by phenotype, in the browser: "which of them are sensory?" → "2 of the 6 populations terminating in urinary bladder are sensory"; the result becomes the new set
+  - **filter** by phenotype, in the browser: "which of them are sensory?" → "2 of the 6 populations terminating in urinary bladder are sensory"; the result becomes the new set. Filters always apply to the base set (what the question found), so they can change without losing it:
+    - a phenotype that overlaps the current filter narrows: sympathetic, then "which of them are preganglionic?" → sympathetic preganglionic
+    - one that can't co-occur with a current filter replaces it: "only the sympathetic ones", then "now the parasympathetic ones" (counted on the base set, not the sympathetic subset); compatible filters stay (sympathetic + postganglionic, then parasympathetic → parasympathetic postganglionic)
+    - "instead" / "rather" replaces all filters
+    - whether two phenotypes overlap is read from the SCKAN phenotype IDs each concept covers, not from wording
   - **project** it: "where are their somas?", "which nerves do they travel in?" (one request with all IDs, except for queries that take one ID: 4, 11, 22, 23)
   - **restrict** it: "which of them have their soma in the pelvic ganglion?"
   - **expand** it: "which preganglionic neurons project onto them?" (the `connected_with_phenotype` script)
 
   Set references are a class of words (these, those, them, they, their, which ones, among, above), not phrases one by one. Naming the set's subject again is a restatement ("from these bladder neurons, which ones…"). A phenotype with question words of its own ("show all sympathetic neurons") is a new question.
-- **An empty filter explains and expands.** "Which ones are preganglionic?" after the bladder: none are (they are 3 sympathetic postganglionic, 2 sensory and 1 parasympathetic postganglionic), but 4 preganglionic populations project onto them (kblad 5 → kblad 1, kblad 6–8 → kblad 2–4). Preganglionic neurons end in ganglia, not organs, so the useful answer is one step back along forward connections.
+- **An empty filter explains and expands.** "Which ones are preganglionic?" after the bladder: none are (they are 3 sympathetic postganglionic, 2 sensory and 1 parasympathetic postganglionic), but 4 preganglionic populations project onto them (kblad 5 → kblad 1, kblad 6–8 → kblad 2–4). Only direct connections (one synapse either way) are followed. Preganglionic neurons end in ganglia, not organs, so the useful answer is one step back along forward connections.
 - **Corrections** ("I mean …", "no, …", "actually …") replace the previous turn: they are answered in the context that turn was asked in, and refer to the same set if it did. The answer shows what it replaced.
 - **Other follow-ups.** "What about X" asks the same question about another name of the same kind. A question that names nothing and doesn't refer to the set ("what nerves are related?") continues with the current subject, but only when it can't be answered on its own ("how many neurons are on this map" stays map-wide).
 - **Cell types use what the map really has.** Today all 161 cell precisions have their soma in the dorsal root ganglion (62 also in the trigeminal ganglion), and only 16 populations share nodes with them (pain1 1–9, pain1 12, pain2 4–9). The chat reads this from the server once per map rather than assuming it, and uses it to:
@@ -160,8 +164,8 @@ The first script, in `catalog/intents.json`:
   "slots": { "pop": { "type": "Population", "required": true }, "phen": { "type": "Phenotype", "required": true } },
   "executor": { "kind": "script", "steps": [
     { "id": "links",  "query": "26", "params": { "path_id": "$pop" } },
-    { "id": "linked", "op": "select", "from": "links", "column": "distance", "cmp": "ne", "value": "0" },
-    { "id": "match",  "op": "phenotype", "from": "linked", "column": "dest_path_id", "phen": "$phen" }
+    { "id": "direct", "op": "select", "from": "links", "column": "distance", "cmp": "in", "value": "-1,1" },
+    { "id": "match",  "op": "phenotype", "from": "direct", "column": "dest_path_id", "phen": "$phen" }
   ] },
   "answer": "connected_populations"
 }
@@ -211,6 +215,6 @@ Local competency database; rat `3c59e06f-…` and pig `e23fe22d-…`, both on SC
 | query 42 (names) | 1,357 terms (545 with synonyms) | 1,360 terms (546 with synonyms) |
 | a question | usually 0–1 requests (2 with a fallback or intersection), 0.1–0.4 s | same |
 | eval (`eval/questions.jsonl`, 42 questions) | 41/42 | 41/42 (gastint 1 is on neither map) |
-| tests | 44, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
+| tests | 47, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
 
 Re-record the fixtures against a server with `CQ_SERVER=<url> npm test`. The eval questions are a smoke test, not an accuracy figure.

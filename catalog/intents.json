@@ -258,17 +258,17 @@
             }
           },
           {
-            "id": "linked",
+            "id": "direct",
             "op": "select",
             "from": "links",
             "column": "distance",
-            "cmp": "ne",
-            "value": "0"
+            "cmp": "in",
+            "value": "-1,1"
           },
           {
             "id": "match",
             "op": "phenotype",
-            "from": "linked",
+            "from": "direct",
             "column": "dest_path_id",
             "phen": "$phen"
           }

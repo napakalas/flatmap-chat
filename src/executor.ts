@@ -106,6 +106,7 @@ export class Executor {
               case 'ne': return num ? a !== b : x !== step.value;
               case 'lt': return num && a < b;
               case 'gt': return num && a > b;
+              case 'in': return step.value.split(',').map((v) => v.trim()).some((v) => (num || !Number.isNaN(Number(v)) ? Number(x) === Number(v) : x === v));
             }
           };
           last = rows.filter((r) => cmp(r[step.column]));
