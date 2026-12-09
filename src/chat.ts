@@ -42,6 +42,16 @@ const FALLBACK_AFTER_MS = 3000;
 const TIMED_OUT = Symbol('timed out');
 const QUERY_TIMEOUT_MS = 8000;
 const SEARCH_TIMEOUT_MS = 4000;
+
+/** A term ID as a CURIE ("UBERON:0001759"), with "_" instead of ":", or at the end of an IRI. */
+const TERM_ID = /(?:https?:\/\/\S*?[\/#])?\b([A-Za-z][A-Za-z0-9]*)[:_]([A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9])/g;
+/** Usual capitalisation of ID prefixes, so "uberon_0001759" and "ilx:0793559" can be looked up. */
+const PREFIX_CASE: Record<string, string> = Object.fromEntries(
+  ['UBERON', 'ILX', 'FMA', 'CL', 'GO', 'PATO', 'CHEBI', 'PR', 'NCBITaxon', 'NCBIGene', 'ilxtr', 'npokb', 'TEMPIND', 'JAX']
+    .map((p) => [p.toLowerCase(), p]));
+function canonicalId(prefix: string, local: string): string {
+  return `${PREFIX_CASE[prefix.toLowerCase()] ?? prefix}:${local}`;
+}
 const CELL_POPULATIONS_TIMEOUT_MS = 30000;   // background request, nothing waits on it
 
 /** A competency query that didn't answer in time. */
@@ -199,6 +209,41 @@ export class FlatmapChat {
   }
 
   /**
+   * Term IDs in the question ("UBERON:0001759", "uberon_0001759", "ILX:0793559", or an
+   * OBO / InterLex IRI) that are not terms of this map. IDs that are on the map are already
+   * names in the lexicon, so they are linked like any other name.
+   */
+  private unknownTermIds(query: string): string[] {
+    const out: string[] = [];
+    for (const m of query.matchAll(TERM_ID)) {
+      const id = canonicalId(m[1], m[2]);
+      if (/^(pmid|doi|http|https|www)$/i.test(m[1]) || !/\d/.test(m[2])) continue;   // evidence, URLs, ordinary words
+      if (!PREFIX_CASE[m[1].toLowerCase()] && !/^\d/.test(m[2])) continue;          // "L6_S1" is not an ID
+      if (!this.index.get(id) && !out.includes(id)) out.push(id);
+    }
+    return out;
+  }
+
+  /** "UBERON:0002107 (liver) is not on this map", named with query 39 when the SCKAN release knows it. */
+  private async missingIdsAnswer(query: string, ids: string[]): Promise<Answer> {
+    let rows: Row[] = [];
+    try {
+      rows = await withTimeout(SEARCH_TIMEOUT_MS, (signal) => this.opts.competency.run('39', { term_id: ids, source_id: this.opts.mapUuid }, signal));
+    } catch { /* not named: still say it isn't on the map */ }
+    const label = new Map(rows.filter((r) => r.term_id && r.label).map((r) => [r.term_id!, r.label!]));
+    const release = this.index.data.sckanId ? ` (${this.index.data.sckanId})` : '';
+    const lines = ids.map((id) => label.has(id)
+      ? `${id} (${label.get(id)}) is in SCKAN but not on this map.`
+      : `${id} is not on this map, and no neuron population in its SCKAN release${release} refers to it.`);
+    // a known term may still have related names on the map ("liver" -> parts of the liver)
+    const choices = ids.filter((id) => label.has(id)).slice(0, 3).map((id) => ({
+      label: `Search this map for "${label.get(id)}"`, query: label.get(id)!,
+    }));
+    return { text: lines.join('\n'), choices: choices.length ? choices : undefined,
+             interpretation: ids.map((id) => ({ label: 'Not on this map', value: id })) };
+  }
+
+  /**
    * Words of the question that are neither recognised names, stop words nor cue words:
    * look them up with query 41 (search by name) and add what it finds to the lexicon.
    * Returns the terms found, so an ambiguous name can be offered as choices.
@@ -245,7 +290,12 @@ export class FlatmapChat {
     const sig = this.session.analyse(link);
     const focus = this.session.state.focus;
 
-    // 1. Names the lexicon doesn't know: search by name (query 41)
+    // 1. Term IDs that are not on this map ("UBERON:0002107"): say what they are, rather than
+    //    searching for them by name
+    const missing = this.unknownTermIds(query);
+    if (missing.length) return this.missingIdsAnswer(query, missing);
+
+    // 2. Names the lexicon doesn't know: search by name (query 41)
     const found = await this.searchUnknownNames(link);
     if (found) {
       const distinct = [...new Map(found.terms.map((t) => [t.iri, t])).values()];
@@ -258,7 +308,7 @@ export class FlatmapChat {
       }
     }
 
-    // 2. Species: the map's own species is just context; another one is either the subject
+    // 3. Species: the map's own species is just context; another one is either the subject
     //    of a species question (query 16) or a request to open that species' map.
     link = { ...link, mentions: link.mentions.filter((m) => !(m.candidates[0].type === 'Species' && sameSpecies(m.candidates[0].iri, this.opts.taxon))) };
     const sp = link.mentions.find((m) => m.candidates[0].type === 'Species');
@@ -272,14 +322,14 @@ export class FlatmapChat {
       }
     }
 
-    // 3. Ambiguous name -> ask, one button per meaning
+    // 4. Ambiguous name -> ask, one button per meaning
     const amb = link.mentions.find(isAmbiguous);
     if (amb) {
       const opts = amb.candidates.filter((c) => c.type === amb.candidates[0].type).slice(0, 4);
       return { text: `Which "${amb.span}" do you mean?`, choices: opts.map((c) => ({ label: c.label, query: replaceSpan(link, amb, c.label) })) };
     }
 
-    // 4. Map selection fills "this / selected"
+    // 5. Map selection fills "this / selected"
     const mentions: Mention[] = [...link.mentions];
     const sel = this.session.state.mapSelection[0];
     if (sig.deictic && sel && !mentions.some((m) => SLOT_ACCEPTS[sel.type].includes(m.candidates[0].type))) {
@@ -290,7 +340,7 @@ export class FlatmapChat {
     const types = mentions.map((m) => m.candidates[0].type);
     const lastIntent = focus.intentId ? this.router.intent(focus.intentId) : undefined;
 
-    // 5. Follow-ups (rules; the same with or without an LLM)
+    // 6. Follow-ups (rules; the same with or without an LLM)
     if (lastIntent) {
       // a phenotype on its own refines the last question ("only the sympathetic ones");
       // with cue words of its own ("show all sympathetic neurons") it is a new question
@@ -304,7 +354,7 @@ export class FlatmapChat {
       }
     }
 
-    // 6. Route
+    // 7. Route
     const route = await this.router.route(L);
     const cands = route.candidates;
 
@@ -328,7 +378,7 @@ export class FlatmapChat {
     // takes it scores the same, so don't guess one: give an overview and offer the specific questions.
     if (mentions.length === 1 && !cands[0].cueHits && !sig.pronoun && !sig.followStart) return this.fallback(L);
 
-    // 7. Not confident: LLM tie-break among the top 3, else offer the alternatives
+    // 8. Not confident: LLM tie-break among the top 3, else offer the alternatives
     let chosen: RouteCandidate = cands[0];
     let via = route.via as string;
     if (!route.confident && cands.length > 1 && this.llm) {

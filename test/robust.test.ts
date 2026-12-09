@@ -195,3 +195,27 @@ test('cell type examples and suggestions use populations that really share nodes
   assert.ok(!(await chat.ask('keast 1')).choices!.some((x) => /cell types/.test(x.label)));
   assert.ok(c.overviewChoices({ pop: 'pain2:6' }).some((x: { label: string }) => x.label === 'Which cell types make up pain2 6?'));
 });
+
+test('term IDs: on the map they are names in any spelling; off the map they are explained', async () => {
+  const { chat } = await loadChat('rat');
+  const c = chat as any;
+  const linked = (q: string) => c.lexicon.link(q).mentions.map((m: any) => m.candidates[0].iri);
+  for (const q of ['UBERON:0001759', 'uberon:0001759', 'UBERON_0001759', 'http://purl.obolibrary.org/obo/UBERON_0001759'])
+    assert.deepEqual(linked(`which neurons pass through ${q}`), ['UBERON:0001759'], q);
+  assert.deepEqual(linked('which neurons pass through http://uri.interlex.org/base/ilx_0793559'), ['ILX:0793559']);
+  assert.deepEqual(linked('which neurons pass through the vagus X'), ['UBERON:0001759']);
+  fresh(chat);
+  assert.equal((await chat.ask('which neurons pass through UBERON:0001759')).intentId, 'populations_via');
+
+  // not on the map: named from SCKAN (query 39), with a search by its name
+  fresh(chat);
+  const off = await chat.ask('which neurons innervate UBERON:0005441');
+  assert.equal(off.text, 'UBERON:0005441 (external intercostal muscle) is in SCKAN but not on this map.');
+  assert.deepEqual(off.choices, [{ label: 'Search this map for "external intercostal muscle"', query: 'external intercostal muscle' }]);
+  fresh(chat);
+  assert.equal((await chat.ask('which neurons innervate UBERON:9999999')).text,
+    'UBERON:9999999 is not on this map, and no neuron population in its SCKAN release (sckan-2026-11-11) refers to it.');
+  // not IDs
+  assert.deepEqual(c.unknownTermIds('neurons from L6_S1 to the bladder'), []);
+  assert.deepEqual(c.unknownTermIds('which populations cite PMID:12345678'), []);
+});

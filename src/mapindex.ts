@@ -141,6 +141,9 @@ export class MapIndex {
       const push = (name: string, isPreferred: boolean) => out.push({ iri: t.id, type, label: t.label, name, isPreferred, onMap: true });
       push(t.label, true);
       for (const s of t.synonyms) push(s, false);
+      // the ID itself, for experts: "UBERON:0001759", "uberon_0001759" and a full IRI all
+      // normalise to the same words ("uberon 0001759")
+      push(t.id, false);
       if (t.kind === 'neuron population') {
         push(shortName(t.id), false);                      // "keast 1"
         if (t.longLabel) push(t.longLabel, false);         // a pasted route sentence
@@ -148,7 +151,6 @@ export class MapIndex {
       if (t.kind === 'cell precision' || t.kind === 'attribute') {
         const bare = t.label.replace(/\s*\([^)]*\)\s*$/, '').trim();   // without "(Qi2024)" / "(indicator)"
         if (bare && bare !== t.label) push(bare, false);
-        push(t.id, false);                                 // "npokb:1066" / "npokb 1066"
       }
     }
     for (const p of PHENOTYPES) {
