@@ -56,7 +56,17 @@ export function populationAnswer(index: MapIndex, ids: string[], head: string, b
 }
 
 export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<string, string>, rows: Row[]): Answer {
-  const lab = (id?: string) => (id ? id.split(LIST_SEP).map((x) => index.labelOf(x.trim()))[0] : '');
+  // A slot can hold several IDs. Several populations or cell types (a follow-up on a list) are
+  // all named; other kinds (a gene's IDs in several species) are one concept and keep one name.
+  const lab = (id?: string) => {
+    if (!id) return '';
+    const ids = [...new Set(id.split(LIST_SEP).map((x) => x.trim()).filter(Boolean))];
+    const kind = index.get(ids[0])?.kind;
+    if (ids.length === 1 || (kind !== 'neuron population' && kind !== 'cell precision')) return index.labelOf(ids[0]);
+    const names = ids.map((x) => index.labelOf(x));
+    if (names.length <= 3) return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    return `the ${names.length} ${kind === 'cell precision' ? 'cell types' : 'populations'} (${names.slice(0, 3).join(', ')}, …)`;
+  };
   const interpretation = [
     { label: 'Intent', value: intent.id.replace(/_/g, ' ') },
     ...Object.entries(slots).map(([k, v]) => ({ label: k, value: lab(v), iri: v })),

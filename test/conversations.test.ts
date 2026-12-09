@@ -93,6 +93,17 @@ const DIALOGUES: Dialogue[] = [
     ],
   },
   {
+    name: 'bladder → "what about in liver" → "do they have related cells" names the whole set',
+    turns: [
+      { say: 'populations terminating in bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER } },
+      { say: 'what about in liver', intent: 'populations_terminating_in', slots: { loc: 'UBERON:0002107' },
+        text: /^Found 3 populations terminating in liver:/ },
+      // all three go into the lookup (and none shares nodes with cell types), so all three are named
+      { say: 'then, do they have related cells', intent: 'cells_of_population', slots: { pop: 'liver:113 ; liver:121 ; liver:126' },
+        text: /^No cell types share anatomical nodes with liver 113, liver 121 and liver 126\. On this map, 16 populations do:/, local: true },
+    ],
+  },
+  {
     name: 'a correction with nothing to correct is just a question',
     turns: [
       { say: 'actually, which neurons innervate the bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER } },
