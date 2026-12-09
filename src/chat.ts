@@ -11,7 +11,7 @@ import { Lexicon, normalize, editDistance } from './lexicon.ts';
 import { Router, type Embedder } from './router.ts';
 import { Executor, type CompetencyClient } from './executor.ts';
 import { buildAnswer } from './answers.ts';
-import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, shortName, termsFromRows, type MapIndexData, type TermKind } from './mapindex.ts';
+import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, termsFromRows, type MapIndexData, type TermKind } from './mapindex.ts';
 import { Session, type SessionState } from './session.ts';
 import { SPECIES, sameSpecies } from './vocabulary.ts';
 import type { LLMAdapter } from './llm/adapter.ts';
@@ -248,11 +248,12 @@ export class FlatmapChat {
    * look them up with query 41 (search by name) and add what it finds to the lexicon.
    * Returns the terms found, so an ambiguous name can be offered as choices.
    */
-  private async searchUnknownNames(link: LinkResult): Promise<{ span: string; terms: LexiconEntry[] } | undefined> {
+  private async searchUnknownNames(link: LinkResult): Promise<{ span: string; terms: LexiconEntry[]; matched: boolean } | undefined> {
     const covered = new Set(link.mentions.flatMap((m) => Array.from({ length: m.end - m.start }, (_, i) => m.start + i)));
     let best: string[] = [], run: string[] = [];
     link.tokens.forEach((t, i) => {
-      const content = !covered.has(i) && !STOP.has(t) && !this.cueWords.has(t) && t.length >= 3;
+      // numbers belong to the name ("kblad 1", not "kblad" and a stray "1")
+      const content = !covered.has(i) && !STOP.has(t) && !this.cueWords.has(t) && (t.length >= 3 || (/^\d+$/.test(t) && run.length > 0));
       if (content) run.push(t); else { if (run.join(' ').length > best.join(' ').length) best = run; run = []; }
     });
     if (run.join(' ').length > best.join(' ').length) best = run;
@@ -266,7 +267,8 @@ export class FlatmapChat {
     const exact = rows.filter((r) => normalize(r.matched_name ?? '').join(' ') === span);
     const words = (s?: string) => ` ${normalize(s ?? '').join(' ')} `;
     // (the head noun is last in English names: "urinary bladder" is a bladder, "bladder nerve" a nerve)
-    const inLabel = rows.filter((r) => r.kind !== 'neuron population' && words(r.label).includes(` ${span} `));
+    // (populations count only through their own label, not a route sentence that mentions the place)
+    const inLabel = rows.filter((r) => (r.kind !== 'neuron population' || r.matched_field === 'label') && words(r.label).includes(` ${span} `));
     const headed = inLabel.filter((r) => words(r.label).endsWith(` ${span} `));
     const pool = headed.length ? headed : inLabel;
     const len = (r: { label?: string }) => normalize(r.label ?? '').join(' ').length;
@@ -281,7 +283,9 @@ export class FlatmapChat {
       entries.push({ iri: t.id, type: KIND_TYPE[t.kind] ?? 'Location', label: t.label, name: span, isPreferred: false, onMap: true });
     }
     if (entries.length === 1 || exact.length) for (const e of entries) this.lexicon.add(e);   // remember for the session
-    return { span, terms: entries };
+    // did any name really match ("kblad 1" in "neuron type kblad 1"), or are these only similar
+    // names ("gastint 1" isn't on the map; "gastint 10" contains the text)?
+    return { span, terms: entries, matched: exact.length > 0 || pool.length > 0 };
   }
 
   private async answer(query: string): Promise<Answer> {
@@ -302,7 +306,7 @@ export class FlatmapChat {
       if (distinct.length === 1 || this.lexicon.lookup(normalize(found.span).join(' '))) link = this.link(query);
       else if (distinct.length > 1 && !link.mentions.length) {
         return {
-          text: `Which "${found.span}" do you mean?`,
+          text: found.matched ? `Which "${found.span}" do you mean?` : `"${found.span}" isn't on this map. Similar names:`,
           choices: distinct.slice(0, 5).map((t) => ({ label: t.label, query: query.replace(new RegExp(found.span.split(' ').join('\\W+'), 'i'), t.label) })),
         };
       }
@@ -370,6 +374,17 @@ export class FlatmapChat {
       }
       if (cands.length && cands[0].intent.answer === 'populations') {
         return this.execute(cands[0].intent, cands[0].slots, route.via, prevIds);
+      }
+    }
+
+    // A question that names nothing ("what nerves are related?", "where is the soma?") is about
+    // the current subject: fill its name from the last question (kblad 12, the bladder, ...)
+    if (!mentions.length && Object.keys(focus.slots ?? {}).length) {
+      const ctx = await this.router.route(L, focus.slots);
+      const fit = ctx.candidates.find((c) => c.cueHits && c.score >= MIN_SCORE);
+      // only when the question can't be answered on its own ("list the cell types" stays map-wide)
+      if (fit && (!cands.length || cands[0].score < MIN_SCORE)) {
+        return this.execute(fit.intent, fit.slots, 'context');
       }
     }
 
@@ -539,7 +554,7 @@ export class FlatmapChat {
                ['nerves_to_location', `Which nerves project to the ${name}?`]);
       if (this.index.hasCellsAt(loc)) out.push(['cells_at_location', `Which cell types are in the ${name}?`]);
     } else if (pop && this.index.get(pop)) {
-      const name = this.index.get(pop)!.kind === 'neuron population' ? shortName(pop) : this.index.labelOf(pop);
+      const name = this.index.get(pop)!.kind === 'neuron population' ? this.index.popName(pop) : this.index.labelOf(pop);
       out.push(['describe_population', `Tell me about ${name}`], ['terminals_of', `What does ${name} innervate?`],
                ['nerves_of_population', `Which nerves does ${name} travel in?`]);
       if (this.index.hasCellsInPopulation(pop)) out.push(['cells_of_population', `Which cell types make up ${name}?`]);

@@ -72,6 +72,17 @@ export class MapIndex {
 
   get(id: string): TermInfo | undefined { return this.byId.get(id); }
 
+  /**
+   * The short name shown for a population: from its label when that reads "neuron type X"
+   * ("kblad 1"), so it matches what the map shows, otherwise from its ID ("keast 1", "pain1 1").
+   * Labels can be renamed while IDs stay; the lexicon knows both names.
+   */
+  popName(id: string): string {
+    const label = this.byId.get(id)?.label;
+    const m = label?.match(/^neuron type\s+(.+)$/i);
+    return m ? m[1] : shortName(id);
+  }
+
   hasCells(): boolean { return this.data.terms.some((t) => t.kind === 'cell precision'); }
 
   /** Structures with cell precisions, most cells first (undefined until loaded). */
@@ -106,13 +117,13 @@ export class MapIndex {
   labelOf(id: string): string {
     const t = this.byId.get(id);
     if (!t) return SPECIES.find((s) => s.id === id)?.label ?? PHENOTYPES.find((p) => p.id === id)?.label ?? id;
-    return t.kind === 'neuron population' ? shortName(id) : t.label;
+    return t.kind === 'neuron population' ? this.popName(id) : t.label;
   }
 
   /** "keast 19: ventrolateral periaqueductal gray to Barrington's nucleus via midbrain via pons" */
   describePopulation(id: string): string {
     const t = this.byId.get(id);
-    return t?.longLabel ? `${shortName(id)}: ${t.longLabel}` : this.labelOf(id);
+    return t?.longLabel ? `${this.popName(id)}: ${t.longLabel}` : this.labelOf(id);
   }
 
   populations(): TermInfo[] {
@@ -145,7 +156,9 @@ export class MapIndex {
       // normalise to the same words ("uberon 0001759")
       push(t.id, false);
       if (t.kind === 'neuron population') {
-        push(shortName(t.id), false);                      // "keast 1"
+        push(shortName(t.id), false);                      // "keast 1" (from the ID)
+        const fromLabel = t.label.replace(/^neuron type\s+/i, '');
+        if (fromLabel !== t.label) push(fromLabel, false); // "kblad 1" (labels can be renamed while IDs stay)
         if (t.longLabel) push(t.longLabel, false);         // a pasted route sentence
       }
       if (t.kind === 'cell precision' || t.kind === 'attribute') {

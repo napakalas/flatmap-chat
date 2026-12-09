@@ -67,7 +67,7 @@ test('a name on its own gets an overview with the specific questions as choices'
   fresh(chat);
   const k = await chat.ask('keast 1');
   assert.equal(k.intentId, 'describe_population');
-  assert.ok(k.choices!.some((c) => c.label === 'What does keast 1 innervate?'));
+  assert.ok(k.choices!.some((c) => c.label === 'What does kblad 1 innervate?'));
   fresh(chat);
   assert.equal((await chat.ask('Calca')).intentId, 'cells_with_attribute');
   fresh(chat);
@@ -171,7 +171,7 @@ test('cell type examples and suggestions use populations that really share nodes
   // "which cell types are available?": examples are follow-up buttons, and each one has answers
   fresh(chat);
   const all = await chat.ask('Which cell types are available?');
-  assert.doesNotMatch(all.text, /keast 1/);
+  assert.doesNotMatch(all.text, /keast 1|kblad 1/);
   const ex = followUps(all, chat.index);
   assert.deepEqual(ex, ['Which cell types are in the dorsal root ganglion?', 'Which cell types make up pain1 1?', 'Which cells express CALCA?']);
   const c = chat as any;
@@ -184,7 +184,7 @@ test('cell type examples and suggestions use populations that really share nodes
   const before = cq.calls.length;
   const k = await chat.ask('which cell types make up keast 1?');
   assert.equal(cq.calls.length, before);
-  assert.match(k.text, /^No cell types share anatomical nodes with keast 1\. On this map, 16 populations do: pain1 1, .* and 8 more\.$/);
+  assert.match(k.text, /^No cell types share anatomical nodes with kblad 1\. On this map, 16 populations do: pain1 1, .* and 8 more\.$/);
   assert.deepEqual(k.choices!.map((x) => x.label), ['Which cell types make up pain1 1?', 'Which cell types make up pain1 2?']);
 
   // keast 1's suggestions don't offer the cell question; pain2 6's do
@@ -218,4 +218,22 @@ test('term IDs: on the map they are names in any spelling; off the map they are 
   // not IDs
   assert.deepEqual(c.unknownTermIds('neurons from L6_S1 to the bladder'), []);
   assert.deepEqual(c.unknownTermIds('which populations cite PMID:12345678'), []);
+});
+
+test('a renamed population ("neuron type kblad 1") is found by its label name, and follow-ups keep it', async () => {
+  const { chat, cq } = await loadChat('rat');
+  fresh(chat);
+  const before = cq.calls.filter((c) => c.queryId === '41').length;
+  const a = await chat.ask('kblad 1');
+  assert.equal(cq.calls.filter((c) => c.queryId === '41').length, before, 'no name search: "kblad 1" is a known name');
+  assert.equal(a.intentId, 'describe_population');
+  assert.deepEqual(a.slots, { pop: 'ilxtr:neuron-type-keast-1' });
+  assert.match(a.text, /^kblad 1 \(neuron type kblad 1/);
+  // a question that names nothing continues with the same population
+  const b = await chat.ask('what nerves related');
+  assert.equal(b.intentId, 'nerves_of_population');
+  assert.deepEqual(b.slots, { pop: 'ilxtr:neuron-type-keast-1' });
+  assert.equal(b.text, '1 nerve for kblad 1: bladder nerve.');
+  // ... but a question that stands on its own doesn't take the context
+  assert.equal((await chat.ask('how many neurons are on this map')).intentId, 'count_all');
 });

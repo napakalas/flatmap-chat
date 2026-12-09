@@ -2,7 +2,7 @@
 // The optional LLM may reword `text`; the facts always come from here.
 
 import type { Answer, Intent, Row } from './types.ts';
-import { MapIndex, shortName } from './mapindex.ts';
+import { MapIndex } from './mapindex.ts';
 import { LIST_SEP } from './executor.ts';
 import { PHENOTYPES, ROLES, phenotypeLabel } from './vocabulary.ts';
 
@@ -112,7 +112,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       const parts = ['soma', 'axon', 'nerve', 'axon terminal', 'sensory terminal', 'dendrite']
         .filter((k) => byRole.has(k)).map((k) => `${k}: ${[...byRole.get(k)!].join(', ')}`);
       const ph = (t?.phenotypes ?? []).filter((p) => p !== 'ilxtr:ProjectionPhenotype').map(phenotypeLabel);
-      const head = `${shortName(slots.pop)} (${t?.label ?? slots.pop}${ph.length ? `, ${ph.join(', ')}` : ''})`;
+      const head = `${index.popName(slots.pop)} (${t?.label ?? slots.pop}${ph.length ? `, ${ph.join(', ')}` : ''})`;
       return { ...base, text: `${head}${t?.longLabel ? `\n${t.longLabel}.` : ''}${parts.length ? `\n\n${parts.join('\n')}` : ''}`,
                resultIds: [slots.pop], highlight: { populations: [slots.pop], terms: [] } };
     }
@@ -147,7 +147,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       const name = lab(slots.pop);
       const ids = [...new Set([...down, ...up, ...other])].filter((p) => p !== slots.pop);
       if (!ids.length) return { ...base, text: `${name} has no recorded forward or backward connections.`, resultIds: [] };
-      const fmt = (xs: string[]) => xs.map((p) => shortName(p)).join(', ');
+      const fmt = (xs: string[]) => xs.map((p) => index.popName(p)).join(', ');
       const s = [down.length ? `forwards to ${fmt(down)}` : '', up.length ? `receives from ${fmt(up)}` : '', other.length ? `connected with ${fmt(other)}` : ''].filter(Boolean).join('; ');
       return { ...base, text: `${name} ${s}.`, resultIds: ids, resultType: 'Population', highlight: { populations: [slots.pop, ...ids], terms: [] } };
     }
@@ -177,7 +177,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       for (const r of rows) if (r.path_id) (byTaxon.get(r.taxon_id ?? '?') ?? byTaxon.set(r.taxon_id ?? '?', new Set()).get(r.taxon_id ?? '?')!).add(r.path_id);
       if (!byTaxon.size) return { ...base, text: `No differences found for ${lab(slots.species)}.` };
       const ids = [...new Set(rows.map((r) => r.path_id!).filter(Boolean))];
-      return { ...base, text: [...byTaxon].map(([t, ps]) => `${index.labelOf(t)}: ${ps.size} population${ps.size > 1 ? 's' : ''} (${[...ps].slice(0, 8).map(shortName).join(', ')}${ps.size > 8 ? ', …' : ''})`).join('\n'),
+      return { ...base, text: [...byTaxon].map(([t, ps]) => `${index.labelOf(t)}: ${ps.size} population${ps.size > 1 ? 's' : ''} (${[...ps].slice(0, 8).map((p) => index.popName(p)).join(', ')}${ps.size > 8 ? ', …' : ''})`).join('\n'),
                resultIds: ids, resultType: 'Population' };
     }
     case 'highlight': {
@@ -208,7 +208,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
         }
         const withCells = index.cellPopulations();
         if (intent.id === 'cells_of_population' && withCells.length) {
-          const names = withCells.map((p) => shortName(p.id));
+          const names = withCells.map((p) => index.popName(p.id));
           return { ...base, resultIds: [], resultType: 'Cell',
                    text: `No cell types share anatomical nodes with ${subject}. On this map, ${withCells.length} population${withCells.length > 1 ? 's' : ''} do${withCells.length > 1 ? '' : 'es'}: ${names.slice(0, 8).join(', ')}${names.length > 8 ? ` and ${names.length - 8} more` : ''}.`,
                    choices: names.slice(0, 2).map((n) => ({ label: `Which cell types make up ${n}?`, query: `Which cell types make up ${n}?` })) };

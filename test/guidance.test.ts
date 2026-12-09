@@ -20,7 +20,7 @@ test('starter questions use names on this map and are all understood', async () 
   const groups = starterQuestions(chat.index);
   const qs = groups.flatMap((g) => g.questions);
   assert.ok(qs.includes('Which neurons innervate the urinary bladder?'));
-  assert.ok(qs.includes('Tell me about keast 1'));
+  assert.ok(qs.includes('Tell me about kblad 1'));
   const c = await routingChat(chat);
   for (const q of qs) {
     c.session.state.focus = { slots: {}, resultIds: [] };
@@ -56,7 +56,7 @@ test('follow-ups after a list, a population and cells are understood in context'
   await chat.cellPopulationsReady;
   const one = await chat.ask('tell me about keast 1');
   // no cell types share nodes with keast 1, so no cell question is offered
-  assert.deepEqual(followUps(one, chat.index), ['What does keast 1 connect to?', 'Which nerves does keast 1 travel in?']);
+  assert.deepEqual(followUps(one, chat.index), ['What does kblad 1 connect to?', 'Which nerves does kblad 1 travel in?']);
   await check(await routingChat(chat), one);
 
   rat.chat.session.state.focus = { slots: {}, resultIds: [] };

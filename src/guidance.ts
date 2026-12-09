@@ -3,7 +3,7 @@
 // understands (tested in test/guidance.test.ts).
 
 import type { Answer } from './types.ts';
-import { MapIndex, shortName } from './mapindex.ts';
+import { MapIndex } from './mapindex.ts';
 
 export interface QuestionGroup { title: string; questions: string[] }
 
@@ -26,7 +26,7 @@ export function starterQuestions(index: MapIndex): QuestionGroup[] {
   if (organ) places.push(`Which neurons innervate the ${index.labelOf(organ)}?`);
   if (ganglion) places.push(`Which neurons have their soma in the ${index.labelOf(ganglion)}?`);
   if (places.length) groups.push({ title: 'Neurons and places', questions: places });
-  if (pop) groups.push({ title: 'One neuron population', questions: [`Tell me about ${shortName(pop)}`, `Where does ${shortName(pop)} terminate?`] });
+  if (pop) groups.push({ title: 'One neuron population', questions: [`Tell me about ${index.popName(pop)}`, `Where does ${index.popName(pop)} terminate?`] });
   groups.push({ title: 'This map', questions: ['How many neurons are on this map?', 'Show all sympathetic preganglionic neurons'] });
   if (index.hasCells()) {
     const cellQs = ['Which cell types are available?'];
@@ -72,7 +72,7 @@ export function followUps(answer: Answer, index: MapIndex): string[] {
     // only if some of them share nodes with cell types (or that isn't known yet)
     if (ids.some((p) => index.hasCellsInPopulation(p) !== false)) out.push('Which cell types could they be?');
   } else {
-    const p = shortName(ids[0]);
+    const p = index.popName(ids[0]);
     const next: Record<string, string[]> = {
       describe_population: [`What does ${p} connect to?`, `Which nerves does ${p} travel in?`,
                             ...(index.hasCellsInPopulation(ids[0]) !== false ? [`Which cell types make up ${p}?`] : [])],
@@ -91,7 +91,7 @@ function cellExamples(index: MapIndex): string[] {
   const site = index.cellSomaSites()[0];
   out.push(`Which cell types are in the ${site ? site.label : 'dorsal root ganglion'}?`);
   const pop = index.cellPopulations()[0];
-  if (pop) out.push(`Which cell types make up ${shortName(pop.id)}?`);
+  if (pop) out.push(`Which cell types make up ${index.popName(pop.id)}?`);
   const gene = index.get('NCBIGene:796') ?? index.data.terms.find((t) => t.kind === 'attribute');   // CALCA, else any attribute
   if (gene) out.push(`Which cells express ${index.labelOf(gene.id)}?`);
   return out;

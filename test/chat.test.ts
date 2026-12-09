@@ -22,14 +22,15 @@ test('map names come from query 42 with the map UUID as source', () => {
   assert.equal(chat.index.populations().length, 334);
   assert.equal(chat.index.get('npokb:1066')?.kind, 'cell precision');
   assert.equal(chat.index.get('ILX:0793559')?.kind, 'nerve');
-  assert.equal(chat.index.labelOf(KEAST_1), 'keast 1');
+  assert.equal(chat.index.labelOf(KEAST_1), 'kblad 1');                                          // shown as the label says
 });
 
 test('names: labels, synonyms (rat, SCKAN 2026-11-11), short names, long labels', () => {
   const pick = (c: FlatmapChat, q: string) => c.lexicon.link(q).mentions[0]?.candidates[0]?.iri;
   assert.equal(pick(chat, 'neurons in the neck of urinary bladder'), 'UBERON:0001258');
   assert.equal(pick(rat.chat, 'what innervates the bladder neck'), 'UBERON:0001258');                // synonym
-  assert.equal(pick(chat, 'tell me about keast 1'), KEAST_1);                                        // short name
+  assert.equal(pick(chat, 'tell me about keast 1'), KEAST_1);                                        // short name from the ID
+  assert.equal(pick(chat, 'tell me about kblad 1'), KEAST_1);                                        // short name from the label
   assert.equal(pick(chat, "tell me about ventrolateral periaqueductal gray to Barrington's nucleus via midbrain via pons"),
                'ilxtr:neuron-type-keast-19');                                                       // long label
   assert.equal(pick(chat, 'neurons in the pelvik ganglion'), 'UBERON:0016508');                      // typo
@@ -42,8 +43,10 @@ test('names: labels, synonyms (rat, SCKAN 2026-11-11), short names, long labels'
 test('a population that is not on the map: query 41 offers the similar names', async () => {
   reset(rat.chat);
   const a = await rat.chat.ask('what route does gastint 1 take');
-  assert.ok(rat.cq.calls.some((c) => c.queryId === '41' && (c.params.name as string[])[0] === 'gastint'));
-  assert.match(a.text, /^Which "gastint" do you mean\?/);
+  // the number is part of the name searched for, and none of the hits is gastint 1
+  assert.ok(rat.cq.calls.some((c) => c.queryId === '41' && (c.params.name as string[])[0] === 'gastint 1'));
+  assert.equal(a.text, '"gastint 1" isn\'t on this map. Similar names:');
+  assert.equal(a.choices![0].query, 'what route does neuron type gastint 10 take');   // the whole name is replaced
   assert.ok((a.choices ?? []).length > 1);
 });
 
@@ -67,7 +70,7 @@ test('follow-ups: refine by phenotype, then pronoun in one batched request', asy
   const c = await chat.ask('where are their somas');
   assert.equal(c.intentId, 'soma_of');
   assert.equal(cq.calls.length - before, 1);
-  assert.match(c.text, /keast 1 soma: pelvic ganglion/);
+  assert.match(c.text, /kblad 1 soma: pelvic ganglion/);
   assert.ok((a.resultIds ?? []).length > 1);
 });
 
@@ -115,7 +118,7 @@ test('a slow or failing primary query is replaced by its fallback in time', asyn
 test('describe a population: SCKAN label, phenotype, route sentence, nodes by role (43)', async () => {
   reset(chat);
   const a = await chat.ask('tell me about keast 1');
-  assert.match(a.text, /^keast 1 \(neuron type kblad 1, parasympathetic postganglionic\)/);
+  assert.match(a.text, /^kblad 1 \(neuron type kblad 1, parasympathetic postganglionic\)/);
   assert.match(a.text, /soma: pelvic ganglion/);
   assert.deepEqual(a.highlight?.populations, [KEAST_1]);
 });
