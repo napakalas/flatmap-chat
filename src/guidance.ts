@@ -44,7 +44,7 @@ export const HELP_TOPICS: { title: string; text: string; example: string }[] = [
   { title: 'A neuron population', text: 'Its route, soma, terminals, nerves, forward connections, evidence and experts.', example: 'Tell me about keast 1' },
   { title: 'Types and counts', text: 'Sympathetic, parasympathetic, pre/postganglionic, sensory, enteric, motor.', example: 'Show all sensory neurons' },
   { title: 'Cell types', text: 'Cell precisions (neuron precisions): all of them by study, at a structure, in a population, expressing a gene, or one cell type in detail.', example: 'Which cells express Calca?' },
-  { title: 'Follow-ups', text: 'Refine or continue: “only the sympathetic ones”, “where are their somas?”, “what about the colon?”. Click a map feature and ask “tell me about this”.', example: 'Only the sympathetic ones' },
+  { title: 'Follow-ups', text: 'Refine or continue: “only the sympathetic ones”, “where are their somas?”, “what about the colon?”. Click a map feature and ask “tell me about this”. In the box, ↑ and ↓ bring back earlier questions to edit.', example: 'Only the sympathetic ones' },
 ];
 
 /** Up to three follow-up questions that make sense after this answer. */

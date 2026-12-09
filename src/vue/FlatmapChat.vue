@@ -77,10 +77,12 @@
       <button type="button" class="fc-icon small" aria-label="Clear selection" @click="clearSelection">×</button>
     </div>
 
-    <form class="fc-input" @submit.prevent="ask(draft)">
+    <form class="fc-input" @submit.prevent="askTyped">
       <input
+        ref="inputRef"
         v-model="draft"
         :disabled="state !== 'ready'"
+        @keydown="onInputKey"
         :placeholder="state === 'ready' ? placeholder : 'Waiting for the map…'"
         aria-label="Ask about this map"
       />
@@ -120,7 +122,11 @@ type Msg = {
   followUps?: string[];
   highlight?: { populations: string[]; terms: string[] };
 };
-type MapState = { uuid: string; label: string; taxon?: string; mapImp: any; chat?: FlatmapChat; messages: Msg[]; loading?: Promise<void> };
+type MapState = {
+  uuid: string; label: string; taxon?: string; mapImp: any; chat?: FlatmapChat; messages: Msg[]; loading?: Promise<void>;
+  /** questions typed on this map, oldest first (↑/↓ in the input) */
+  history?: string[];
+};
 
 const maps = new Map<string, MapState>();
 const active = shallowRef<MapState | null>(null);
@@ -133,9 +139,17 @@ const showHelp = ref(false);
 const starters = ref<QuestionGroup[]>([]);
 const selection = ref<{ iri: string; label: string } | null>(null);
 const logRef = ref<HTMLElement | null>(null);
+const inputRef = ref<HTMLInputElement | null>(null);
+// ↑/↓ through earlier questions: position in the history while browsing, and the text that was
+// being typed before browsing started (restored when going back down past the newest, or with Esc)
+const historyPos = ref<number | null>(null);
+let savedDraft = '';
+const MAX_HISTORY = 50;
+const historyCount = ref(0);          // reactive length of the active map's history (for the placeholder)
 
 const mapLabel = computed(() => active.value?.label ?? 'No map');
 const placeholder = computed(() => {
+  if (historyCount.value) return 'Ask a question · ↑ for earlier ones';
   const q = starters.value[0]?.questions[0];
   return q ? `e.g. ${q}` : 'Ask about this map';
 });
@@ -179,6 +193,9 @@ function activate(m: MapState) {
   messages.value = m.messages;
   selection.value = null;
   showHelp.value = false;
+  historyPos.value = null;            // each map has its own question history
+  savedDraft = '';
+  historyCount.value = historyOf(m).length;
   if (m.chat) { state.value = 'ready'; starters.value = starterQuestions(m.chat.index); return; }
   if (!m.loading) m.loading = load(m);
 }
@@ -210,6 +227,57 @@ async function load(m: MapState) {
   } catch (err) {
     m.loading = undefined;
     if (active.value === m) { state.value = 'error'; errorText.value = `Could not load this map's names from the map server (${(err as Error).message}).`; }
+  }
+}
+
+function historyOf(m: MapState): string[] {
+  if (!m.history) m.history = store.get<string[]>(`flatmap-chat:history:${m.uuid}`) ?? [];
+  return m.history;
+}
+
+/** A question typed in the box (not a button): remembered for ↑/↓, then asked. */
+function askTyped() {
+  const q = draft.value.trim();
+  const m = active.value;
+  if (!q || !m?.chat || busy.value) return;
+  const h = historyOf(m);
+  if (h[h.length - 1] !== q) {                       // asking the same question again stores it once
+    h.push(q);
+    if (h.length > MAX_HISTORY) h.splice(0, h.length - MAX_HISTORY);
+    store.set(`flatmap-chat:history:${m.uuid}`, h);
+  }
+  historyCount.value = h.length;
+  historyPos.value = null;
+  savedDraft = '';
+  ask(q);
+}
+
+function showHistoryEntry(text: string) {
+  draft.value = text;
+  nextTick(() => { const el = inputRef.value; if (el) el.setSelectionRange(text.length, text.length); });
+}
+
+/** ↑ earlier question, ↓ later one (past the newest: back to what was being typed), Esc: stop browsing. */
+function onInputKey(e: KeyboardEvent) {
+  if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const m = active.value;
+  const h = m ? historyOf(m) : [];
+  if (e.key === 'ArrowUp') {
+    if (!h.length) return;
+    e.preventDefault();
+    if (historyPos.value === null) { savedDraft = draft.value; historyPos.value = h.length; }
+    if (historyPos.value > 0) historyPos.value -= 1;
+    showHistoryEntry(h[historyPos.value]);
+  } else if (e.key === 'ArrowDown') {
+    if (historyPos.value === null) return;
+    e.preventDefault();
+    historyPos.value += 1;
+    if (historyPos.value >= h.length) { historyPos.value = null; showHistoryEntry(savedDraft); }
+    else showHistoryEntry(h[historyPos.value]);
+  } else if (e.key === 'Escape' && historyPos.value !== null) {
+    e.preventDefault();
+    historyPos.value = null;
+    showHistoryEntry(savedDraft);
   }
 }
 
