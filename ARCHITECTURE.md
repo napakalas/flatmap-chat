@@ -1,6 +1,6 @@
 # flatmap-chat: architecture
 
-Status: draft 11 (2026-12-10). Describes the code as it is in this repository, then what is planned.
+Status: draft 15 (2026-12-10). Describes the code as it is in this repository, then what is planned.
 
 ## 1. Goal
 
@@ -45,7 +45,8 @@ flatmapvuer (browser)                                     │ one request per qu
 | `src/router.ts` | rule-based intent scoring and slot filling |
 | `src/session.ts` | focus (last intent, slots, the current set), map selection, set references, corrections |
 | `src/executor.ts` | competency client; executors `competency`, `intersect`, `local`, `script` |
-| `src/answers.ts` | answer templates per answer kind, highlights |
+| `src/answers.ts` | answer templates per answer kind, highlights, result tables for download |
+| `src/download.ts` | result tables as CSV (RFC 4180) or JSON |
 | `src/chat.ts` | orchestration: typo correction, unknown names, overviews, fallbacks, time limits |
 | `src/guidance.ts` | starter questions, help topics, follow-up suggestions |
 | `src/vue/` | the Vue panel and plugin used by flatmapvuer |
@@ -116,6 +117,13 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
   - populations at a place: soma in, terminating in, via, involving, connections between two places, route through, nerves reaching, perturbation, count
   - map-wide: by phenotype, counts, where is, by evidence (PMID/DOI), species differences
   - cell types: summary, at a place, of a population, populations of a cell, description, locations, attributes, cells with an attribute, curator notes
+- **One shape for every list answer:**
+  1. a summary line: the count, what was found and, where species are known, the species breakdown
+  2. one bullet per item ("• …"), at most 12, then "…and N more (all in the download)"; or grouped sections (by species, by role, by shared nodes), each capped and counted ("nucleus of solitary tract (14), … and 11 more"). `bullets()` in `answers.ts` makes this for every answer kind: populations, cell types, nerves, somas and terminals, connections, counts, attributes, species differences. A population's or cell type's description lists its parts as bullets too ("• Soma: pelvic ganglion").
+  - A follow-up on a set gives one bullet per member ("Somas of the 8 populations (14 structures): • kblad 1: pelvic ganglion …"); members the server couldn't answer for are named once at the end. A follow-up takes the whole set in one request; only intents that take one ID at a time stop at 25, and say so.
+  - "What do they express?" on cell types leads with the genes they express most often, then each cell type's genes; "what are their attributes?" shows every kind (genes, axon, functional, threshold, adaptation, neurotransmitter, sensory ending). A gene's expression level is part of its value ("Trpv1 (higher expression)").
+  3. "Show on map" and **Download CSV / JSON**: the full result as a table (`Answer.table`), every row, not just those shown. Populations: ID, name, route, phenotypes, species. Cell types: ID, name, species and what was found for each. Node answers: population, role, structure, structure IDs. The JSON stands on its own: the question, the answer's first line, the map (name, UUID, species, SCKAN release), what the names were read as (with IDs), how it was found (intent, competency queries, plan or the set it was applied to), the conversation (the earlier questions on this map with their answers' first lines, up to 10, and for a follow-up the set it was about: its label, size, IDs and the questions that made it, e.g. "which neurons innervate the urinary bladder" then "only the parasympathetic ones"), each column with a description, then the rows and the export time.
+- **Perturbation** ("what might be affected by damage to the vagus nerve") is a script: the populations with a part at the place (query 29), then all their nodes by role (query 43), one request each. The answer names the populations (with species), then what they reach, grouped by role (where their axons end, what they sense from, where their cell bodies are, nerves and ganglia along the way) and by the outermost structure, counted by how many populations reach it. The damaged structure itself is left out. Before, query 20 gave one flat list of 91 structures with no roles.
 - **Executors.**
   - `competency`: one query; slots → parameters, fixed parameters, `$taxon`
   - `intersect`: populations found by several queries
@@ -160,6 +168,7 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
   - "understood as" tags
   - "Selected: X / Tell me about this" for a clicked feature
 - **Props.** `flatmapAPI`, `fallbackAfterMs` (3000), `queryTimeoutMs` (8000).
+- **Long lines.** Answers are shown line by line; bullets wrap with a hanging indent, so a long item's continuation lines up under its text, not under the bullet.
 - **Styling.** The panel sets its own text alignment and fonts, so the host page's styles (flatmapvuer centres `#app`) don't leak in.
 
 ## 8. Future development
@@ -235,8 +244,8 @@ Local competency database; rat `3c59e06f-…` and pig `e23fe22d-…`, both on SC
 |---|---|---|
 | query 42 (names) | 1,357 terms (545 with synonyms) | 1,360 terms (546 with synonyms) |
 | a question | usually 0–1 requests (2 with a fallback or intersection), 0.1–0.4 s; gene expression for the whole map once (~0.05 s) | same |
-| bundle | 445 kB (167 kB gzip), of which ~270 kB is the `compromise` tagger | |
+| bundle | 458 kB (171 kB gzip), of which ~270 kB is the `compromise` tagger | |
 | eval (`eval/questions.jsonl`, 42 questions) | 41/42 | 41/42 (gastint 1 is on neither map) |
-| tests | 54, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
+| tests | 62, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
 
 Re-record the fixtures against a server with `CQ_SERVER=<url> npm test`. The eval questions are a smoke test, not an accuracy figure.

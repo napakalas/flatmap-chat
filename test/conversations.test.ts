@@ -26,6 +26,26 @@ const PREGANGLIONIC_UPSTREAM = /^4 preganglionic populations project onto them:\
 
 const DIALOGUES: Dialogue[] = [
   {
+    // every list answer has the same shape: summary line, one bullet per item; "express" shows genes
+    name: 'common list shape: cell types in the skin → what do they express → their attributes',
+    turns: [
+      { say: 'which cell types are in the skin', intent: 'cells_at_location', text: /^9 cell types have their sensory terminals in the skin of body:\n• DRG Ab Field\.SA1\.LTMR \(Qi2024\)\n• DRG CGRP-alpha/ },
+      { say: 'what do they express?', intent: 'cell_attributes',
+        text: /^The 9 cell types express 13 genes, most often Piezo2 \(6\), Calca \(3\), Trpv1 \(3\), .*:\n• DRG Ab Field\.SA1\.LTMR \(Qi2024\): no genes recorded\n• DRG CGRP-alpha \(Qi2024\): Sstr2 \(indicator\), Calca, Trpv1\n(?:.*\n)*• DRG CGRP-theta1 \(Qi2024\): Trpv1 \(higher expression\), Mrgpra3, Piezo2\n/, noText: /ilxtr:HigherExpression/ },
+      { say: 'what are their attributes?', intent: 'cell_attributes',
+        text: /\n• DRG CGRP-alpha \(Qi2024\): genes: Sstr2 \(indicator\), Calca, Trpv1; axon: type C nerve fiber; functional: heat-sensitive phenotype; neurotransmitter: peptide; sensory ending: unencapsulated tactile receptor\n/ },
+    ],
+  },
+  {
+    // a perturbation answer: the populations through the place, then what they reach, by role, counted
+    name: 'perturbation: damage to the vagus nerve, grouped by role, full list for download',
+    turns: [
+      { say: 'What might be affected by damage to the vagus nerve', intent: 'perturbation', slots: { loc: 'UBERON:0001759' },
+        text: /^Damage to the vagus nerve could affect the 37 neuron populations that have a part in it \(12 recorded in rat, .*\), and through them 94 structures:\n• Where their axons end \(19\): nucleus of solitary tract \(14\), .*\n• What they sense from \(sensory endings\) \(23\): .*\n• Where their cell bodies are \(5\): inferior vagus X ganglion \(15\), dorsal motor nucleus of vagus nerve \(12\), .*\n• Nerves and ganglia along the way \(35\): .*\n\(Numbers are how many/ },
+      { say: 'which of them are sensory', local: true },
+    ],
+  },
+  {
     // species from query 42: the map's species first, the rest after; the set can be narrowed by species
     name: 'species: sympathetic populations → only the rat ones → which of them are human; cell types say none are rat',
     turns: [
@@ -44,7 +64,7 @@ const DIALOGUES: Dialogue[] = [
     turns: [
       { say: 'show me connected preganglionic and postganglionic neurons terminate at bladder', intent: 'connected_with_phenotype',
         text: /^Found 4 postganglionic populations terminating in urinary bladder:\n(?:.*\n){4}No preganglionic populations terminating in urinary bladder on this map\. They reach it through synapses on the postganglionic ones:\n4 preganglionic populations project onto them:\n• kblad 5 \(parasympathetic preganglionic\) → kblad 1\n• kblad 6 \(sympathetic preganglionic\) → kblad 2\n• kblad 7 \(sympathetic preganglionic\) → kblad 3\n• kblad 8 \(sympathetic preganglionic\) → kblad 4$/ },
-      { say: 'where are their somas?', intent: 'soma_of', text: /kblad 8 soma: lamina VII/ },
+      { say: 'where are their somas?', intent: 'soma_of', text: /^Somas of the 8 populations \(14 structures\):\n• kblad 1: pelvic ganglion\n(?:.*\n)*• kblad 8: lamina VII/ },
     ],
   },
   {
@@ -54,7 +74,7 @@ const DIALOGUES: Dialogue[] = [
       // (no gene expression request: none of them shares nodes with a cell type)
       { say: 'motoric populations with gene expression', intent: 'gene_expression_of',
         text: /^None of the 12 motor populations share anatomical nodes with cell types that express genes\. They share no nodes with any cell type .*\n\(Gene expression is recorded for cell types, not populations: populations → cell types \(query 36\) → gene expression \(query 34\)\.\)\nThe 12 motor populations \(1 recorded in rat, 7 for mammals in general and 4 only in human\):\nRecorded in rat:\n• kblad 9/ },
-      { say: 'Where are their somas?', intent: 'soma_of', text: /^kblad 9 soma: lamina IX/ },
+      { say: 'Where are their somas?', intent: 'soma_of', text: /^Somas of the 12 populations \(11 structures\):\n• kblad 9: lamina IX/ },
       { say: 'do they have gene expression', intent: 'gene_expression_of', local: true, text: /^No\. None of the 12 motor populations/ },
       { say: 'within these populations, get all cell types', intent: 'cells_of_population', local: true,
         text: /^No cell types share anatomical nodes with the 12 populations/, noText: /isn't on this map/ },
@@ -168,7 +188,7 @@ const DIALOGUES: Dialogue[] = [
     name: 'kblad 1 → a question that names nothing keeps the population → a question that stands alone does not',
     turns: [
       { say: 'kblad 1', intent: 'describe_population', slots: { pop: K(1) } },
-      { say: 'what nerves related', intent: 'nerves_of_population', slots: { pop: K(1) }, text: /^1 nerve for kblad 1: bladder nerve\.$/ },
+      { say: 'what nerves related', intent: 'nerves_of_population', slots: { pop: K(1) }, text: /^1 nerve for kblad 1:\n• bladder nerve$/ },
       { say: 'how many neurons are on this map', intent: 'count_all' },
       { say: 'list the cell precisions', intent: 'cells_all', local: true },
     ],
@@ -199,7 +219,7 @@ const DIALOGUES: Dialogue[] = [
     name: 'cell types at a place say which part of the cell is there',
     turns: [
       { say: 'which cell types are in the skin', intent: 'cells_at_location', slots: { loc: 'UBERON:0002097' },
-        text: /^9 cell types have their sensory terminals in the skin of body:\nDRG Ab Field\.SA1\.LTMR \(Qi2024\), /, noText: /\(at: / },
+        text: /^9 cell types have their sensory terminals in the skin of body:\n• DRG Ab Field\.SA1\.LTMR \(Qi2024\)\n• /, noText: /\(at: / },
       { say: 'which cell types are in the dorsal root ganglion', intent: 'cells_at_location',
         text: /^161 cell types have their soma in the dorsal root ganglion:\n/, noText: /\(at: / },
     ],

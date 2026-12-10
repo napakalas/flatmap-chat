@@ -5,17 +5,18 @@
 //   question  -> link names (query 41 for names the lexicon lacks) -> follow-ups -> route
 //             -> (LLM tie-break) -> competency query -> template answer + highlight
 
-import type { Answer, Catalog, Intent, LexiconEntry, LinkResult, Mention, RouteCandidate, Row } from './types.ts';
+import type { Answer, Catalog, Intent, LexiconEntry, LinkResult, Mention, RouteCandidate, Row, TableContext } from './types.ts';
 import { SLOT_ACCEPTS } from './types.ts';
 import { Lexicon, normalize, editDistance } from './lexicon.ts';
 import { Router, type Embedder } from './router.ts';
 import { Executor, type CompetencyClient } from './executor.ts';
-import { buildAnswer, populationAnswer } from './answers.ts';
+import { buildAnswer, bullets, populationAnswer, populationTable } from './answers.ts';
 import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, termsFromRows, type MapIndexData, type TermKind } from './mapindex.ts';
 import { Session, stripCorrection, type Focus, type SessionState } from './session.ts';
 import { PHENOTYPES, SPECIES, isGeneralTaxon, phenotypeConcept, sameSpecies, speciesLabel } from './vocabulary.ts';
 import type { LLMAdapter } from './llm/adapter.ts';
 import { parseFrame, formLabel, type Frame } from './frame.ts';
+import { fileName } from './download.ts';
 import { schemaPath, describePath } from './planner.ts';
 
 export interface ChatOptions {
@@ -173,8 +174,49 @@ export class FlatmapChat {
     if (asks && answer.intentId) notes.push({ label: 'Asks', value: asks });
     if (corrected && prev && lastQuery) notes.unshift({ label: 'Instead of', value: `instead of “${lastQuery}”` });
     if (notes.length) answer.interpretation = [...notes, ...(answer.interpretation ?? [])];
+    if (answer.table) answer.table.context = this.tableContext(query, answer, before);
     this.session.record(query, answer, before, this.turnOnSet);
     return answer;
+  }
+
+  /** What a downloaded table answers and how it was found, so the file makes sense on its own. */
+  private tableContext(query: string, answer: Answer, before: Focus): TableContext {
+    const intent = answer.intentId ? this.router.intent(answer.intentId) : undefined;
+    const ex = intent?.executor;
+    const queries = !ex ? [] : ex.kind === 'competency' ? [ex.queryId]
+      : ex.kind === 'intersect' ? ex.parts.map((p) => p.queryId)
+      : ex.kind === 'script' ? ex.steps.flatMap((st) => ('query' in st ? [st.query] : []))
+      : ['map index (query 42)'];
+    const chips = answer.interpretation ?? [];
+    const plan = chips.find((c) => c.label === 'Plan')?.value;
+    const set = chips.find((c) => c.label === 'applied to' || c.label === 'Of')?.value;
+    const taxon = this.opts.taxon;
+    return {
+      question: query,
+      answer: answer.text.split('\n')[0].replace(/:$/, ''),
+      map: { uuid: this.opts.mapUuid, ...(taxon ? { taxon, species: speciesLabel(taxon) } : {}),
+             ...(this.index.data.sckanId ? { sckan_release: this.index.data.sckanId } : {}) },
+      understood_as: chips.filter((c) => c.label !== 'via' && c.label !== 'Plan')
+        .map((c) => ({ label: c.label, value: c.value, ...(c.iri ? { id: c.iri } : {}) })),
+      method: {
+        ...(answer.intentId ? { intent: answer.intentId } : {}),
+        queries: queries.length ? queries.map((q) => (/^\d+$/.test(q) ? `competency query ${q}` : q)) : plan ? [] : ['map index'],
+        ...(plan ? { plan } : {}),
+        ...(set ? { set } : {}),
+      },
+      conversation: {
+        // the questions before this one on this map, oldest first (at most 10)
+        earlier: this.session.state.turns.slice(-10).map((t) => ({ question: t.query, ...(t.answer ? { answer: t.answer } : {}) })),
+        // a follow-up on the set: what the set was and how it was made
+        ...((this.turnOnSet || chips.some((c) => c.label === 'applied to')) && before.resultIds?.length ? { refers_to: {
+          set: before.setLabel ?? (before.resultType === 'Cell' ? 'cell types' : 'populations'),
+          size: before.resultIds.length,
+          kind: before.resultType === 'Cell' ? 'cell types' : 'neuron populations',
+          made_by: before.setQuestions ?? [],
+          ids: before.resultIds,
+        } } : {}),
+      },
+    };
   }
 
   /** Set while answering: the question refers to the current set (or corrects one that did). */
@@ -347,7 +389,7 @@ export class FlatmapChat {
         lines.push(kind === 'Cell' ? `• ${this.index.labelOf(x)}: ${topGenes([x])}`
           : `• ${this.index.popName(x)}: ${cells.length} cell type${cells.length > 1 ? 's' : ''} (${topGenes(cells)})`);
       }
-      if (hits.length > 15) lines.push(`…and ${hits.length - 15} more.`);
+      if (hits.length > 15) lines.push(`…and ${hits.length - 15} more (all in the download).`);
     } else {
       text = one ? `${the} ${kind === 'Cell' ? `doesn't express ${geneWhat}` : `shares no nodes with cell types that express ${geneWhat}`}`
         : `None of the ${N} ${label} ${kind === 'Cell' ? `express ${geneWhat}` : `share anatomical nodes with cell types that express ${geneWhat}`}`;
@@ -375,6 +417,13 @@ export class FlatmapChat {
       setLabel: keep === hits && hits !== ids ? `${label} with gene expression` : label,
       highlight: { populations: kind === 'Population' ? keep : [], terms: [] },
       interpretation,
+      // one row per subject and cell type with the genes it expresses
+      table: {
+        name: fileName(`gene expression ${label}`),
+        columns: kind === 'Cell' ? ['cell_id', 'cell_type', 'genes'] : ['population_id', 'population', 'cell_id', 'cell_type', 'genes'],
+        rows: ids.flatMap((x) => (kind === 'Cell' ? [[x, this.index.labelOf(x), expressed(x).map((g) => g.label).join('; ')]]
+          : cellsOf.get(x)!.filter((c) => expressed(c).length).map((c) => [x, this.index.popName(x), c, this.index.labelOf(c), expressed(c).map((g) => g.label).join('; ')]))),
+      },
     };
     if (keep === hits && hits.length !== N) { answer.setBase = { ids, label }; answer.setFilters = []; }
     if (confirm && !/^(yes|no)[.,]/i.test(answer.text)) answer.text = `${hits.length ? 'Yes' : 'No'}. ${answer.text}`;
@@ -427,6 +476,7 @@ export class FlatmapChat {
       setLabel: `${phens.map(name).join(' and ')} populations connected at ${top.slots.loc ? this.index.labelOf(top.slots.loc) : 'that place'}`,
       setBase: undefined, setFilters: undefined,
       highlight: { populations: all, terms: top.slots.loc ? [top.slots.loc] : [] },
+      table: populationTable(this.index, all, `${phens.map(name).join(' and ')} populations connected at ${top.slots.loc ? this.index.labelOf(top.slots.loc) : 'that place'}`),
       interpretation: [
         { label: 'Asks', value: 'connected pairs' },
         { label: 'Plan', value: [`${anchors.map(name).join(' and ')} populations ${where}${top.slots.loc ? ` ${this.index.labelOf(top.slots.loc)}` : ''}`, ...plan].join(' → ') },
@@ -455,7 +505,7 @@ export class FlatmapChat {
     }
     const head = `${hits.length === N ? `All ${N}` : `${hits.length} of the ${N}`} ${label} ${hits.length === 1 && N > 1 ? 'is' : 'are'} recorded in ${name}`;
     const ans: Answer = kind === 'Cell'
-      ? { ...base, text: `${head}:\n${hits.slice(0, 12).map((c) => `• ${this.index.labelOf(c)}`).join('\n')}${hits.length > 12 ? `\n…and ${hits.length - 12} more.` : ''}`,
+      ? { ...base, text: bullets(head, hits.map((c) => this.index.labelOf(c))),
           resultIds: hits, resultType: 'Cell' } as Answer
       : populationAnswer(this.index, hits, head, base, false);
     if (generalNote) ans.text += `\n${generalNote.trim()}`;
@@ -731,7 +781,11 @@ export class FlatmapChat {
       const refRoute = await this.router.route(L, { [prevSlot]: prevIds[0] });
       const refCand = refRoute.candidates.find((c) => c.intent.slots[prevSlot]?.type === prevType && c.cueHits);
       if (refCand && (!cands.length || refCand.score >= cands[0].score - 0.5)) {
-        return this.executeMany(refCand.intent, prevIds.slice(0, MAX_MULTI), prevSlot, refCand.slots);
+        // one request takes the whole set; intents that take one ID at a time are capped, and say so
+        const capped = refCand.intent.single && prevIds.length > MAX_MULTI;
+        const many = await this.executeMany(refCand.intent, capped ? prevIds.slice(0, MAX_MULTI) : prevIds, prevSlot, refCand.slots);
+        if (capped) many.text += `\n(Only the first ${MAX_MULTI} of the ${prevIds.length} were looked up, one request each.)`;
+        return many;
       }
       if (cands.length && cands[0].intent.answer === 'populations') {
         return this.execute(cands[0].intent, cands[0].slots, route.via, prevIds);
@@ -843,7 +897,7 @@ export class FlatmapChat {
 
   private async answerFrom(intent: Intent, slots: Record<string, string>, rows: Row[], via: string, restrictTo?: string[]): Promise<Answer> {
     if (restrictTo) { const keep = new Set(restrictTo); rows = rows.filter((r) => r.path_id && keep.has(r.path_id)); }
-    const ans = buildAnswer(this.index, intent, slots, rows);
+    const ans = buildAnswer(this.index, intent, slots, rows, { genes: this.frame.concepts.some((c) => c.concept === 'GeneExpression') });
     ans.interpretation?.push({ label: 'via', value: via });
     if (this.llm && this.opts.phraseWithLLM && rows.length) {
       try { ans.text = await this.llm.phrase(this.session.state.turns.at(-1)?.query ?? '', ans.text); } catch { /* keep template */ }
@@ -863,11 +917,22 @@ export class FlatmapChat {
     const parts: Answer[] = [];
     for (const p of ids) parts.push(await this.execute(intent, { ...rest, [slot]: p }, 'followup'));
     const resultIds = [...new Set(parts.flatMap((a) => a.resultIds ?? []))];
+    // the common list shape: one bullet per subject with its items; failures named once at the end
+    const ok = ids.filter((_, i) => parts[i].items);
+    const failed = ids.filter((_, i) => !parts[i].items && /^I couldn't|^No answer/.test(parts[i].text));
+    const what = intent.id.replace(/_of_population$|_of$/, '').replace(/_/g, ' ');
+    const text = ok.length
+      ? bullets(`${what.charAt(0).toUpperCase()}${what.slice(1)} of the ${ids.length} populations`,
+          ok.map((p) => { const it = parts[ids.indexOf(p)].items!; return `${this.index.labelOf(p)}: ${it.length ? it.join(', ') : 'none recorded'}`; }))
+        + (failed.length ? `\nCouldn't get ${failed.map((p) => this.index.labelOf(p)).join(', ')} from the map server.` : '')
+      : parts.map((a) => a.text).join('\n');
+    const tableRows = ok.flatMap((p) => parts[ids.indexOf(p)].items!.map((x) => [p, this.index.labelOf(p), x]));
     return {
       intentId: intent.id,
       slots: { [slot]: ids[0] },
       resultType: parts.find((a) => a.resultType)?.resultType,
-      text: parts.map((a) => a.text).join('\n'),
+      text,
+      ...(tableRows.length ? { table: { name: fileName(`${what} of ${ids.length} populations`), columns: ['population_id', 'population', what.split(' ')[0]], rows: tableRows } } : {}),
       resultIds,
       highlight: {
         populations: [...new Set(parts.flatMap((a) => a.highlight?.populations ?? []))],

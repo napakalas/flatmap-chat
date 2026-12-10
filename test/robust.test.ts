@@ -233,7 +233,7 @@ test('a renamed population ("neuron type kblad 1") is found by its label name, a
   const b = await chat.ask('what nerves related');
   assert.equal(b.intentId, 'nerves_of_population');
   assert.deepEqual(b.slots, { pop: 'ilxtr:neuron-type-keast-1' });
-  assert.equal(b.text, '1 nerve for kblad 1: bladder nerve.');
+  assert.equal(b.text, '1 nerve for kblad 1:\n• bladder nerve');
   // ... but a question that stands on its own doesn't take the context
   assert.equal((await chat.ask('how many neurons are on this map')).intentId, 'count_all');
 });

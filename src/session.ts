@@ -3,7 +3,13 @@
 
 import type { Answer, LinkResult } from './types.ts';
 
-export interface Turn { query: string; intentId?: string; slots?: Record<string, string>; resultIds?: string[]; }
+export interface Turn {
+  query: string; intentId?: string; slots?: Record<string, string>; resultIds?: string[];
+  /** the answer's first line ("Found 6 populations terminating in urinary bladder") */
+  answer?: string;
+  /** whether the question referred to the set before it ("which of them …") */
+  onSet?: boolean;
+}
 
 export interface Focus {
   intentId?: string;
@@ -15,6 +21,8 @@ export interface Focus {
   /** the set before any phenotype filter, and the filters applied to it (the current set = base ∩ filters) */
   base?: { ids: string[]; label?: string };
   filters?: string[];
+  /** the questions that made the current set, first to last ("which neurons innervate the bladder", "only the sympathetic ones") */
+  setQuestions?: string[];
 }
 
 export interface SessionState {
@@ -69,7 +77,8 @@ export class Session {
    * referred to the current set; both are kept so that a correction can replace this turn.
    */
   record(query: string, answer: Answer, before?: Focus, onSet = false): void {
-    const t: Turn = { query, intentId: answer.intentId, slots: answer.slots, resultIds: answer.resultIds };
+    const t: Turn = { query, intentId: answer.intentId, slots: answer.slots, resultIds: answer.resultIds,
+                      answer: answer.text.split('\n')[0].replace(/:$/, ''), onSet };
     this.state.turns.push(t);
     if (this.state.turns.length > 50) this.state.turns.shift();
     this.state.previous = { focus: before ?? this.state.focus, onSet };
@@ -88,6 +97,8 @@ export class Session {
         setLabel: newSet ? answer.setLabel ?? setLabelOf(answer.text) : this.state.focus.setLabel,
         base: newSet ? undefined : this.state.focus.base,
         filters: newSet ? undefined : this.state.focus.filters,
+        // a set made from the set before it (a filter, "which of them …") keeps how that one was made
+        setQuestions: newSet ? [...(onSet ? prev.setQuestions ?? [] : []), query] : prev.setQuestions,
       };
       if (newSet) {
         // a filtered list keeps the list it came from; any other list is its own base

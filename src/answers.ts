@@ -1,7 +1,8 @@
 // Template answers built only from competency query rows and the map index.
 // The optional LLM may reword `text`; the facts always come from here.
 
-import type { Answer, Intent, Row } from './types.ts';
+import type { Answer, Intent, ResultTable, Row } from './types.ts';
+import { fileName } from './download.ts';
 import { MapIndex, SEVERAL } from './mapindex.ts';
 import { LIST_SEP } from './executor.ts';
 import { PHENOTYPES, ROLES, phenotypeLabel } from './vocabulary.ts';
@@ -67,16 +68,123 @@ export function populationAnswer(index: MapIndex, ids: string[], head: string, b
   }
   const more = ids.length > shown ? `\n…and ${ids.length - shown} more (highlighted on the map).` : '';
   return { ...base, text: `${head}${summary ? ` (${summary})` : ''}:\n${lines.join('\n')}${more}`, resultIds: ordered, resultType: 'Population',
-           highlight: { populations: ordered, terms: [] } } as Answer;
+           highlight: { populations: ordered, terms: [] }, table: populationTable(index, ordered, head) } as Answer;
 }
 
+/** One row per population: ID, name, route, phenotypes, species. */
+export function populationTable(index: MapIndex, ids: string[], title: string): ResultTable {
+  return {
+    name: fileName(title),
+    columns: ['population_id', 'population', 'route', 'phenotypes', 'species'],
+    rows: ids.map((id) => [id, index.popName(id), index.get(id)?.longLabel ?? '',
+      (index.get(id)?.phenotypes ?? []).join('; '), index.speciesNames(id)]),
+  };
+}
+
+/** One row per cell type: ID, name, species, and what the answer found for it. */
+function cellTable(index: MapIndex, ids: string[], title: string, detail?: (id: string) => string, detailName = 'detail'): ResultTable {
+  return {
+    name: fileName(title),
+    columns: ['cell_id', 'cell_type', 'species', ...(detail ? [detailName] : [])],
+    rows: ids.map((id) => [id, index.labelOf(id), index.speciesNames(id), ...(detail ? [detail(id)] : [])]),
+  };
+}
+
+// what part of a population is at a node, for perturbation answers: (key, heading)
+const PERTURB_ROLES: [string, string, string[]][] = [
+  ['terminal', 'Where their axons end', ['ilxtr:hasAxonPresynapticElementIn']],
+  ['sensory', 'What they sense from (sensory endings)', ['ilxtr:hasAxonSensorySubcellularElementIn']],
+  ['soma', 'Where their cell bodies are', ['ilxtr:hasSomaLocatedIn']],
+  ['route', 'Nerves and ganglia along the way', ['ilxtr:hasAxonLocatedIn', 'UBERON:0001021', 'ilxtr:hasAxonLeadingToSensorySubcellularElementIn']],
+];
+
 /** "\nSpecies: none recorded in rat; 61 only in mouse, …" for a list of cell types ('' when all are the map's species or unknown). */
+const MAX_SECTION = 8;
+
+/**
+ * The common list shape: a summary line, then one bullet per item, at most `max`, then how many
+ * more there are. Every list answer uses it, so they read (and wrap) the same way.
+ */
+export function bullets(head: string, items: string[], max = MAX_LIST): string {
+  const more = items.length > max ? `\n…and ${items.length - max} more (all in the download).` : '';
+  return `${head}:\n${items.slice(0, max).map((x) => `• ${x}`).join('\n')}${more}`;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** Attribute types as people say them ("nucleic acid expression" -> "genes"), and the order to show them in. */
+const ATTR_NAMES: Record<string, string> = {
+  'nucleic acid expression': 'genes', expression: 'genes', 'axon sensory subcellular structure': 'sensory ending',
+  'driver expression constitutive': 'mouse driver line', 'is member of circuit': 'circuit',
+};
+const ATTR_ORDER = ['genes', 'axon', 'functional', 'threshold', 'adaptation', 'neurotransmitter', 'sensory ending'];
+function attrType(typeId?: string): string {
+  const t = (typeId ?? 'attribute').replace(/^ilxtr:(has|is)/, '').replace(/Phenotype$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().trim();
+  return ATTR_NAMES[t] ?? t;
+}
+const attrRank = (t: string) => { const i = ATTR_ORDER.indexOf(t); return i < 0 ? ATTR_ORDER.length : i; };
+
+/**
+ * Attribute rows (query 34) as type -> values for each cell. A level qualifier in the same
+ * combination ("Trpv1" + ilxtr:HigherExpression) becomes part of the value: "Trpv1 (higher expression)".
+ */
+function attributesByCell(index: MapIndex, rows: Row[]): Map<string, Map<string, Set<string>>> {
+  const level = new Map<string, string>();      // combination -> "higher expression"
+  for (const r of rows) {
+    const m = r.feature_id?.match(/^ilxtr:(Higher|Lower)Expression$/);
+    if (m && r.combination_id) level.set(`${r.cell_id}|${r.combination_id}`, `${m[1].toLowerCase()} expression`);
+  }
+  const out = new Map<string, Map<string, Set<string>>>();
+  for (const r of rows) {
+    if (!r.cell_id || !r.feature_id || /^ilxtr:(Higher|Lower)Expression$/.test(r.feature_id)) continue;
+    const t = attrType(r.type_id);
+    const lv = r.combination_id ? level.get(`${r.cell_id}|${r.combination_id}`) : undefined;
+    const label = (index.get(r.feature_id)?.label ?? r.feature_label ?? r.feature_id) + (lv ? ` (${lv})` : '');
+    const m = out.get(r.cell_id) ?? new Map<string, Set<string>>();
+    (m.get(t) ?? m.set(t, new Set()).get(t)!).add(label);
+    out.set(r.cell_id, m);
+  }
+  for (const [c, m] of out) out.set(c, new Map([...m].sort((a, b) => attrRank(a[0]) - attrRank(b[0]))));
+  return out;
+}
+
+/** "nucleus of solitary tract (14), stomach (5), … and 12 more" */
+function counted(items: [string, number][], max = MAX_SECTION): string {
+  const shown = items.slice(0, max).map(([l, n]) => (n > 1 ? `${l} (${n})` : l)).join(', ');
+  return items.length > max ? `${shown} and ${items.length - max} more` : shown;
+}
+
 function cellSpecies(index: MapIndex, ids: string[]): string {
   const s = index.speciesSummary(ids, 'cell types');
   return s ? `\nSpecies: ${s}.` : '';
 }
 
-export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<string, string>, rows: Row[]): Answer {
+/**
+ * Every list answer has the same shape: a summary line with the count (and species), the items or
+ * grouped sections, capped, and the full result as a table for download. Answers that don't build
+ * their own table get one here: their populations or cell types, or the node rows they came from.
+ */
+export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<string, string>, rows: Row[], opts: AnswerOptions = {}): Answer {
+  const a = buildAnswerText(index, intent, slots, rows, opts);
+  if (a.table || !a.text) return a;
+  const title = a.text.split('\n')[0].replace(/[:.]$/, '');
+  if (rows.some((r) => r.path_id && r.node_id)) {
+    a.table = { name: fileName(title), columns: ['population_id', 'population', 'role', 'structure', 'structure_ids'],
+      rows: rows.filter((r) => r.path_id && r.node_id).map((r) => [r.path_id!, index.popName(r.path_id!), ROLES[r.type_id ?? ''] ?? r.type_id ?? '',
+        r.node_label ?? nodeLabel(index, r.node_id), nodeTerms(r.node_id).join(' ; ')]) };
+  } else if (a.resultIds && a.resultIds.length > 1) {
+    a.table = a.resultType === 'Cell' ? cellTable(index, a.resultIds, title) : populationTable(index, a.resultIds, title);
+  }
+  return a;
+}
+
+/** What the question asked about, beyond its intent: lets an answer show the part that was asked. */
+export interface AnswerOptions {
+  /** the question is about gene expression ("what do they express?"): attribute answers show genes */
+  genes?: boolean;
+}
+
+function buildAnswerText(index: MapIndex, intent: Intent, slots: Record<string, string>, rows: Row[], opts: AnswerOptions = {}): Answer {
   // A slot can hold several IDs. Several populations or cell types (a follow-up on a list) are
   // all named; other kinds (a gene's IDs in several species) are one concept and keep one name.
   const lab = (id?: string) => {
@@ -132,8 +240,8 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       for (const id of ids) { const p = index.mainPhenotype(id) ?? 'unclassified'; counts.set(p, (counts.get(p) ?? 0) + 1); }
       const where = slots.loc ? ` involving ${lab(slots.loc)}` : ' on this map';
       if (!ids.length) return { ...base, text: `No ${phen}populations${where}.` };
-      return { ...base, text: `${ids.length} ${phen}populations${where}: ${[...counts].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(', ')}.`, resultIds: ids,
-               highlight: slots.loc ? { populations: ids, terms: [] } : undefined };
+      return { ...base, text: bullets(`${plural(ids.length, `${phen}population`)}${where}`, [...counts].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`), 20),
+               resultIds: ids, highlight: slots.loc ? { populations: ids, terms: [] } : undefined };
     }
 
     // ---------- about one population ----------
@@ -141,34 +249,85 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       const t = index.get(slots.pop);
       const byRole = groupNodes(index, rows);
       const parts = ['soma', 'axon', 'nerve', 'axon terminal', 'sensory terminal', 'dendrite']
-        .filter((k) => byRole.has(k)).map((k) => `${k}: ${[...byRole.get(k)!].join(', ')}`);
+        .filter((k) => byRole.has(k)).map((k) => `• ${k.charAt(0).toUpperCase()}${k.slice(1)}: ${[...byRole.get(k)!].join(', ')}`);
       const ph = (t?.phenotypes ?? []).filter((p) => p !== 'ilxtr:ProjectionPhenotype').map(phenotypeLabel);
       const head = `${index.popName(slots.pop)} (${t?.label ?? slots.pop}${ph.length ? `, ${ph.join(', ')}` : ''})`;
       return { ...base, text: `${head}${t?.longLabel ? `\n${t.longLabel}.` : ''}${parts.length ? `\n\n${parts.join('\n')}` : ''}`,
                resultIds: [slots.pop], highlight: { populations: [slots.pop], terms: [] } };
     }
     case 'population_nodes': {
+      // one population: a bullet per structure (with its role when several roles are asked);
+      // several (a follow-up on a set): a bullet per population with its structures
       const pops = slots.pop.split(LIST_SEP).map((p) => p.trim());
-      const lines = pops.map((p) => {
+      const role = intent.role ?? 'locations';
+      const highlight = { populations: pops, terms: [...new Set(rows.flatMap((r) => nodeTerms(r.node_id).slice(0, 1)))] };
+      const items = (p: string) => {
         const byRole = groupNodes(index, rows.filter((r) => r.path_id === p));
-        const only = byRole.size === 1 && [...byRole.keys()][0] === intent.role;
-        return byRole.size ? `${index.labelOf(p)} ${intent.role ?? 'locations'}: ${[...byRole].map(([k, v]) => `${only ? '' : `${k}: `}${[...v].join(', ')}`).join('; ')}.`
-          : `No ${intent.role ?? 'locations'} recorded for ${index.labelOf(p)}.`;
-      });
-      return { ...base, text: lines.join('\n'), resultIds: pops,
-               highlight: { populations: pops, terms: [...new Set(rows.flatMap((r) => nodeTerms(r.node_id).slice(0, 1)))] } };
+        const only = byRole.size === 1;
+        return [...byRole].flatMap(([k, v]) => [...v].map((x) => (only ? x : `${x} (${k})`)));
+      };
+      if (pops.length === 1) {
+        const xs = items(pops[0]);
+        if (!xs.length) return { ...base, text: `No ${role} recorded for ${index.labelOf(pops[0])}.`, resultIds: pops, items: [] };
+        return { ...base, text: bullets(`${index.labelOf(pops[0])} ${role} (${xs.length})`, xs), resultIds: pops, highlight, items: xs };
+      }
+      const withNodes = pops.filter((p) => items(p).length);
+      const none = pops.filter((p) => !items(p).length);
+      const structures = new Set(rows.map((r) => r.node_id).filter(Boolean));
+      const title = role === 'soma' ? 'Somas' : `${role.charAt(0).toUpperCase()}${role.slice(1)}`;
+      const text = bullets(`${title} of the ${pops.length} populations (${plural(structures.size, 'structure')})`,
+        withNodes.map((p) => `${index.labelOf(p)}: ${items(p).join(', ')}`))
+        + (none.length ? `\nNo ${role} recorded for ${none.map((p) => index.labelOf(p)).join(', ')}.` : '');
+      return { ...base, text, resultIds: pops, highlight };
     }
     case 'nerves': {
       const nerves = new Map(rows.filter((r) => r.nerve_id).map((r) => [r.nerve_id!, r.label ?? index.labelOf(r.nerve_id!)]));
       const subject = lab(slots.pop ?? slots.loc);
-      if (!nerves.size) return { ...base, text: `No nerves found for ${subject}.` };
-      return { ...base, text: `${nerves.size} nerve${nerves.size > 1 ? 's' : ''} for ${subject}: ${[...nerves.values()].join(', ')}.`,
-               highlight: { populations: [], terms: [...nerves.keys()] } };
+      if (!nerves.size) return { ...base, text: `No nerves found for ${subject}.`, items: [] };
+      return { ...base, text: bullets(`${plural(nerves.size, 'nerve')} for ${subject}`, [...nerves.values()]), items: [...nerves.values()],
+               highlight: { populations: [], terms: [...nerves.keys()] },
+               table: { name: fileName(`nerves ${subject}`), columns: ['nerve_id', 'nerve'], rows: [...nerves].map(([id, l]) => [id, l]) } };
+    }
+    case 'perturbation': {
+      // the populations with a part at the place (query 29) and all their nodes by role (query 43):
+      // what they end in, sense from, start from and pass through, each grouped by the
+      // outermost structure ("myocardium in right cardiac atrium" counts for the right atrium)
+      const place = lab(slots.loc);
+      const perturbed = new Set(list(slots.loc));
+      const pops = index.bySpecies([...new Set(rows.map((r) => r.path_id).filter((x): x is string => !!x))]);
+      if (!pops.length) return { ...base, text: `No neuron populations on this map have a part in the ${place}, so nothing is recorded that damage to it would affect.`, resultIds: [] };
+      const tableRows: string[][] = [];
+      const sections: string[] = [];
+      const allStructures = new Set<string>();
+      for (const [key, heading, types] of PERTURB_ROLES) {
+        const byOuter = new Map<string, Set<string>>();     // outermost structure -> populations
+        for (const r of rows) {
+          if (!r.path_id || !r.node_id || !types.includes(r.type_id ?? '')) continue;
+          const terms = nodeTerms(r.node_id);
+          if (terms.some((t) => perturbed.has(t))) continue;   // the damaged structure itself
+          const outer = terms[terms.length - 1] ?? terms[0];
+          const label = index.labelOf(outer) !== outer ? index.labelOf(outer) : (r.node_label?.split(' in ').pop() ?? outer);
+          if (!byOuter.has(label)) byOuter.set(label, new Set());
+          byOuter.get(label)!.add(r.path_id);
+          allStructures.add(r.node_id);
+          tableRows.push([r.path_id, index.popName(r.path_id), key, r.node_label ?? nodeLabel(index, r.node_id), terms.join(' ; ')]);
+        }
+        if (!byOuter.size) continue;
+        const items = [...byOuter].map(([l, ps]) => [l, ps.size] as [string, number]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        sections.push(`• ${heading} (${items.length}): ${counted(items)}`);
+      }
+      const species = index.speciesSummary(pops);
+      const head = `Damage to the ${place} could affect the ${pops.length} neuron population${pops.length > 1 ? 's' : ''} that have a part in it${species ? ` (${species})` : ''}, and through them ${allStructures.size} structures:`;
+      return { ...base, resultIds: pops, resultType: 'Population',
+               text: `${head}\n${sections.join('\n')}\n(Numbers are how many of the populations reach each structure; the full list is in the download.)`,
+               highlight: { populations: pops, terms: [...perturbed] },
+               setLabel: `populations with a part in the ${place}`,
+               table: { name: fileName(`perturbation ${place}`), columns: ['population_id', 'population', 'role', 'structure', 'structure_ids'], rows: tableRows } };
     }
     case 'nodes': {
       const nodes = [...new Set(rows.map((r) => r.label ?? nodeLabel(index, r.node_id)).filter(Boolean))];
       if (!nodes.length) return { ...base, text: `Nothing found that a perturbation of ${lab(slots.loc)} might affect.` };
-      return { ...base, text: `A perturbation of ${lab(slots.loc)} might affect ${nodes.length} structure${nodes.length > 1 ? 's' : ''}: ${nodes.slice(0, 25).join(', ')}${nodes.length > 25 ? ', …' : ''}.`,
+      return { ...base, text: bullets(`A perturbation of ${lab(slots.loc)} might affect ${plural(nodes.length, 'structure')}`, nodes),
                highlight: { populations: [], terms: [...new Set(rows.flatMap((r) => nodeTerms(r.node_id).slice(0, 1)))] } };
     }
     case 'forward': {
@@ -179,8 +338,13 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       const ids = [...new Set([...down, ...up, ...other])].filter((p) => p !== slots.pop);
       if (!ids.length) return { ...base, text: `${name} has no recorded forward or backward connections.`, resultIds: [] };
       const fmt = (xs: string[]) => xs.map((p) => index.popName(p)).join(', ');
-      const s = [down.length ? `forwards to ${fmt(down)}` : '', up.length ? `receives from ${fmt(up)}` : '', other.length ? `connected with ${fmt(other)}` : ''].filter(Boolean).join('; ');
-      return { ...base, text: `${name} ${s}.`, resultIds: ids, resultType: 'Population', highlight: { populations: [slots.pop, ...ids], terms: [] } };
+      const items = [down.length ? `Forwards to (${down.length}): ${fmt(down)}` : '', up.length ? `Receives from (${up.length}): ${fmt(up)}` : '',
+        other.length ? `Connected with (${other.length}): ${fmt(other)}` : ''].filter(Boolean);
+      return { ...base, text: bullets(`${name} is connected to ${plural(ids.length, 'population')}`, items), resultIds: ids, resultType: 'Population',
+               highlight: { populations: [slots.pop, ...ids], terms: [] },
+               table: { name: fileName(`connections ${name}`), columns: ['population_id', 'population', 'direction', 'distance'],
+                 rows: rows.filter((r) => r.dest_path_id && r.dest_path_id !== slots.pop).map((r) => [r.dest_path_id!, index.popName(r.dest_path_id!),
+                   Number(r.distance) > 0 ? 'forwards to' : Number(r.distance) < 0 ? 'receives from' : 'connected with', r.distance ?? '']) } };
     }
     case 'connected_populations': {
       // script result (query 26, filtered): populations with the phenotype linked to the given ones
@@ -233,7 +397,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       for (const r of rows) if (r.path_id) (byTaxon.get(r.taxon_id ?? '?') ?? byTaxon.set(r.taxon_id ?? '?', new Set()).get(r.taxon_id ?? '?')!).add(r.path_id);
       if (!byTaxon.size) return { ...base, text: `No differences found for ${lab(slots.species)}.` };
       const ids = [...new Set(rows.map((r) => r.path_id!).filter(Boolean))];
-      return { ...base, text: [...byTaxon].map(([t, ps]) => `${index.labelOf(t)}: ${ps.size} population${ps.size > 1 ? 's' : ''} (${[...ps].slice(0, 8).map((p) => index.popName(p)).join(', ')}${ps.size > 8 ? ', …' : ''})`).join('\n'),
+      return { ...base, text: bullets(`${plural(ids.length, 'population')} recorded for only one of the species`, [...byTaxon].map(([t, ps]) => `${index.labelOf(t)} (${ps.size}): ${[...ps].slice(0, 8).map((p) => index.popName(p)).join(', ')}${ps.size > 8 ? ', …' : ''}`)),
                resultIds: ids, resultType: 'Population' };
     }
     case 'highlight': {
@@ -291,7 +455,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
           return `• ${cells.length} share${s_} ${list.length > 1 ? `${list.length} nodes (${list.join(', ')})` : `the ${list[0]}`}${names}`;
         });
         const total = `${ids.length} cell type${ids.length > 1 ? 's' : ''} share${ids.length > 1 ? '' : 's'} anatomical nodes with ${subject}`;
-        return { ...base, resultIds: ids, resultType: 'Cell',
+        return { ...base, resultIds: ids, resultType: 'Cell', table: cellTable(index, ids, total, (id) => [...byCell.get(id)!].filter(Boolean).join('; '), 'shared_nodes'),
                  text: `${total}:\n${parts.join('\n')}${cellSpecies(index, ids)}\nShared nodes suggest, but do not prove, that a cell type belongs to a population; sharing more of them is a closer match.` };
       }
       if (intent.id === 'cells_at_location') {
@@ -307,22 +471,24 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
         }
         for (const [role, cells] of byRole) byRole.set(role, index.bySpecies(cells));
         const ids = [...new Set([...byRole.values()].flat())];
-        const plural = (role: string) => (role === 'soma' ? 'soma' : `${role}s`);
+        const rolePlural = (role: string) => (role === 'soma' ? 'soma' : `${role}s`);
         const names = (cells: string[]) => `${cells.slice(0, MAX_LIST).map((c) => index.labelOf(c)).join(', ')}${cells.length > MAX_LIST ? `, … (${cells.length - MAX_LIST} more)` : ''}`;
         const groups = [...byRole].sort((a, b) => b[1].length - a[1].length);
         const text = groups.length === 1
-          ? `${ids.length} cell type${ids.length > 1 ? 's have their' : ' has its'} ${plural(groups[0][0])} in the ${subject}:\n${names(groups[0][1])}`
-          : `${ids.length} cell types have a part in the ${subject}:\n${groups.map(([role, cells]) => `• ${plural(role)} (${cells.length}): ${names(cells)}`).join('\n')}`;
-        return { ...base, text: text + cellSpecies(index, ids), resultIds: ids, resultType: 'Cell' };
+          ? bullets(`${ids.length} cell type${ids.length > 1 ? 's have their' : ' has its'} ${rolePlural(groups[0][0])} in the ${subject}`, groups[0][1].map((c) => index.labelOf(c)))
+          : `${ids.length} cell types have a part in the ${subject}:\n${groups.map(([role, cells]) => `• ${rolePlural(role)} (${cells.length}): ${names(cells)}`).join('\n')}`;
+        const roleOf = (id: string) => [...byRole].filter(([, cells]) => cells.includes(id)).map(([role]) => role).join('; ');
+        return { ...base, text: text + cellSpecies(index, ids), resultIds: ids, resultType: 'Cell', setLabel: `cell types in the ${subject}`, table: cellTable(index, ids, `cell types in ${subject}`, roleOf, 'part_there') };
       }
       const ids = index.bySpecies([...byCell.keys()]);
       const lines = ids.slice(0, MAX_LIST).map((id) => {
         const why = [...byCell.get(id)!].filter(Boolean);
         return `• ${index.labelOf(id)}${why.length && intent.id !== 'cells_with_attribute' ? ` (${intent.id === 'cells_of_population' ? 'shares' : 'at'}: ${why.slice(0, 3).join('; ')}${why.length > 3 ? '; …' : ''})` : ''}`;
       });
-      const more = ids.length > MAX_LIST ? `\n…and ${ids.length - MAX_LIST} more.` : '';
+      const more = ids.length > MAX_LIST ? `\n…and ${ids.length - MAX_LIST} more (all in the download).` : '';
       const note = intent.id === 'cells_of_population' ? '\nShared anatomical nodes suggest, but do not prove, that a cell type belongs to the population.' : '';
-      return { ...base, text: `Found ${ids.length} cell precision${ids.length > 1 ? 's' : ''} ${rel}:\n${lines.join('\n')}${more}${cellSpecies(index, ids)}${note}`, resultIds: ids, resultType: 'Cell' };
+      return { ...base, text: `Found ${ids.length} cell precision${ids.length > 1 ? 's' : ''} ${rel}:\n${lines.join('\n')}${more}${cellSpecies(index, ids)}${note}`, resultIds: ids, resultType: 'Cell',
+               table: cellTable(index, ids, `cell types ${rel}`, (id) => [...byCell.get(id)!].filter(Boolean).join('; ')) };
     }
     case 'cell_overview': {
       // map-wide: the cell precisions of the map's SCKAN release, grouped by the study in their label
@@ -355,7 +521,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       ].filter(Boolean);
       const notes = [r.alert ? `⚠ ${r.alert}` : '', ...gather('curator_note').map((n) => `Curator note: ${n}`)].filter(Boolean);
       const long = r.long_label && r.long_label !== r.cell_label ? `\n${r.long_label}` : '';
-      return { ...base, text: `${r.cell_label ?? lab(slots.cell)} (${r.cell_id ?? slots.cell})${long}\n${parts.join('\n')}${notes.length ? '\n' + notes.join('\n') : ''}`, resultIds: [slots.cell], resultType: 'Cell' };
+      return { ...base, text: `${r.cell_label ?? lab(slots.cell)} (${r.cell_id ?? slots.cell})${long}\n${[...parts, ...notes].map((x) => `• ${x}`).join('\n')}`, resultIds: [slots.cell], resultType: 'Cell' };
     }
     case 'cell_locations': {
       const byRole = new Map<string, Set<string>>();
@@ -370,23 +536,42 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
         if (first) terms.add(first);
       }
       if (!byRole.size) return { ...base, text: `No locations recorded for ${lab(slots.cell)} on this map.` };
-      return { ...base, text: `${lab(slots.cell)}: ${[...byRole].map(([k, v]) => `${k}: ${[...v].join(', ')}`).join('; ')}.`,
+      const n = [...byRole.values()].reduce((a, v) => a + v.size, 0);
+      return { ...base, text: bullets(`${lab(slots.cell)} is recorded at ${plural(n, 'place')}`, [...byRole].map(([k, v]) => `${k.charAt(0).toUpperCase()}${k.slice(1)}: ${[...v].join(', ')}`)),
                resultIds: [slots.cell], resultType: 'Cell', highlight: { populations: [], terms: [...terms] } };
     }
     case 'attribute_list': {
-      const cells = slots.cell.split(LIST_SEP).map((c) => c.trim());
-      const lines = cells.map((cell) => {
-        const byType = new Map<string, Set<string>>();
-        for (const r of rows.filter((x) => x.cell_id === cell)) {
-          const t = (r.type_id ?? 'attribute').replace(/^ilxtr:has/, '').replace(/Phenotype$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-          const s = byType.get(t) ?? new Set<string>();
-          if (r.feature_id) s.add(index.get(r.feature_id)?.label ?? r.feature_label ?? r.feature_id);
-          byType.set(t, s);
-        }
-        return byType.size ? `${index.labelOf(cell)}: ${[...byType].map(([k, v]) => `${k}: ${[...v].join(', ')}`).join('; ')}.`
-          : `No descriptive attributes recorded for ${index.labelOf(cell)}.`;
-      });
-      return { ...base, text: lines.join('\n'), resultIds: cells, resultType: 'Cell' };
+      // one cell type: a bullet per kind of attribute; several ("what do they express?" on a
+      // set): the genes they express most often, then a bullet per cell type
+      const cells = index.bySpecies(slots.cell.split(LIST_SEP).map((c) => c.trim()));
+      const byCell = attributesByCell(index, rows);
+      const tableRows = [...byCell].flatMap(([c, m]) => [...m].flatMap(([t, v]) => [...v].map((x) => [c, index.labelOf(c), t, x])));
+      // a question about expression shows the genes; otherwise every kind of attribute
+      const describe = (m: Map<string, Set<string>>) => (opts.genes ? [...(m.get('genes') ?? [])].join(', ') || 'no genes recorded'
+        : [...m].map(([k, v]) => `${k}: ${[...v].join(', ')}`).join('; '));
+      const table = { name: fileName(`attributes ${cells.length === 1 ? index.labelOf(cells[0]) : `${cells.length} cell types`}`),
+        columns: ['cell_id', 'cell_type', 'attribute_type', 'attribute'], rows: tableRows };
+      if (cells.length === 1) {
+        const m = byCell.get(cells[0]);
+        if (!m) return { ...base, text: `No descriptive attributes recorded for ${index.labelOf(cells[0])}.`, resultIds: cells, resultType: 'Cell' };
+        return { ...base, text: bullets(index.labelOf(cells[0]), [...m].map(([k, v]) => `${k.charAt(0).toUpperCase()}${k.slice(1)}: ${[...v].join(', ')}`), 20),
+                 resultIds: cells, resultType: 'Cell', table };
+      }
+      // genes across the set, a gene's spellings and species counted once
+      const genes = new Map<string, { name: string; n: number }>();
+      for (const m of byCell.values()) for (const g of new Set([...(m.get('genes') ?? [])].map((x) => x.replace(/\s*\((indicator|higher expression|lower expression)\)$/i, '')))) {
+        const e = genes.get(g.toLowerCase()) ?? { name: g, n: 0 };
+        e.n++; genes.set(g.toLowerCase(), e);
+      }
+      const top = [...genes.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)).map((g) => [g.name, g.n] as [string, number]);
+      const none = cells.filter((c) => !byCell.has(c));
+      const head = opts.genes
+        ? (genes.size ? `The ${cells.length} cell types express ${plural(genes.size, 'gene')}, most often ${counted(top, 6)}` : `No genes recorded for the ${cells.length} cell types`)
+        : `${plural(byCell.size, 'cell type')}${byCell.size < cells.length ? ` of the ${cells.length}` : ''} have attributes recorded`
+          + (genes.size ? `; together they express ${plural(genes.size, 'gene')}, most often ${counted(top, 6)}` : '');
+      return { ...base, resultIds: cells, resultType: 'Cell', table,
+               text: bullets(head, cells.filter((c) => byCell.has(c)).map((c) => `${index.labelOf(c)}: ${describe(byCell.get(c)!)}`))
+                 + (none.length ? `\nNo attributes recorded for ${plural(none.length, 'cell type')}.` : '') + cellSpecies(index, cells) };
     }
     default: {
       if (!rows.length) return { ...base, text: 'No results.' };

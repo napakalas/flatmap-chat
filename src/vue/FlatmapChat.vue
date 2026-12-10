@@ -51,7 +51,10 @@
       <!-- conversation -->
       <template v-if="!showHelp">
         <div v-for="(m, i) in messages" :key="i" class="fc-msg" :class="m.role">
-          <div class="fc-bubble">{{ m.text }}</div>
+          <div v-if="m.role === 'user'" class="fc-bubble">{{ m.text }}</div>
+          <div v-else class="fc-bubble">
+            <div v-for="(l, j) in lines(m.text)" :key="j" class="fc-line" :class="l.kind">{{ l.text }}</div>
+          </div>
           <template v-if="m.role === 'bot'">
             <div v-if="m.choices?.length" class="fc-row">
               <button v-for="c in m.choices" :key="c.query" type="button" class="fc-choice" :disabled="busy" @click="ask(c.query)">{{ c.label }}</button>
@@ -59,8 +62,12 @@
             <div v-if="m.understood?.length" class="fc-understood" title="What the chat understood">
               <span v-for="c in m.understood" :key="c" class="fc-tag">{{ c }}</span>
             </div>
-            <div v-if="m.highlight || (i === messages.length - 1 && m.followUps?.length)" class="fc-row">
+            <div v-if="m.highlight || m.table || (i === messages.length - 1 && m.followUps?.length)" class="fc-row">
               <button v-if="m.highlight" type="button" class="fc-link" @click="highlight(m.highlight)">Show on map</button>
+              <template v-if="m.table">
+                <button type="button" class="fc-link" :title="`All ${m.table.rows.length} rows as CSV`" @click="download(m, 'csv')">Download CSV</button>
+                <button type="button" class="fc-link" :title="`All ${m.table.rows.length} rows as JSON`" @click="download(m, 'json')">JSON</button>
+              </template>
               <template v-if="i === messages.length - 1">
                 <button v-for="f in m.followUps" :key="f" type="button" class="fc-chip small" :disabled="busy" @click="ask(f)">{{ f }}</button>
               </template>
@@ -97,7 +104,8 @@ import { FlatmapChat } from '../chat.ts';
 import { HttpCompetencyClient } from '../executor.ts';
 import { starterQuestions, followUps, HELP_TOPICS, type QuestionGroup } from '../guidance.ts';
 import type { MapIndexData } from '../mapindex.ts';
-import type { Answer, Catalog } from '../types.ts';
+import type { Answer, Catalog, ResultTable } from '../types.ts';
+import { toCSV, toJSON } from '../download.ts';
 import catalogJson from '../../catalog/intents.json';
 
 const props = withDefaults(defineProps<{
@@ -121,6 +129,10 @@ type Msg = {
   understood?: string[];
   followUps?: string[];
   highlight?: { populations: string[]; terms: string[] };
+  /** the full result, for download */
+  table?: ResultTable;
+  /** the question it answers (kept in the JSON download) */
+  question?: string;
 };
 type MapState = {
   uuid: string; label: string; taxon?: string; mapImp: any; chat?: FlatmapChat; messages: Msg[]; loading?: Promise<void>;
@@ -299,6 +311,8 @@ async function ask(text: string) {
       understood: (a.interpretation ?? []).filter((c) => c.label !== 'via' && c.label !== 'Intent').map((c) => c.value).filter(Boolean),
       followUps: a.choices?.length ? [] : followUps(a, m.chat.index),
       highlight: a.highlight && (a.highlight.populations.length || a.highlight.terms.length) ? a.highlight : undefined,
+      table: a.table?.rows.length ? a.table : undefined,
+      question: q,
     });
     if (a.highlight) highlight(a.highlight);
     store.set(`flatmap-chat:session:${m.uuid}`, m.chat.session.toJSON());
@@ -312,6 +326,29 @@ async function ask(text: string) {
 }
 
 /** Select and zoom to the answer's neuron populations and structures on the map. */
+/** Answer text as lines: bullets ("• …") and continued lines ("  …and 3 more") wrap with a hanging indent. */
+function lines(text: string): { text: string; kind: string }[] {
+  return text.split('\n').map((l) => (l.startsWith('• ') ? { text: l, kind: 'bullet' }
+    : /^\s+\S/.test(l) ? { text: l.trim(), kind: 'sub' } : { text: l, kind: l ? '' : 'gap' }));
+}
+
+/** Save an answer's full result as a file (CSV for spreadsheets, JSON with where it came from). */
+function download(m: Msg, format: 'csv' | 'json') {
+  if (!m.table) return;
+  const map = active.value;
+  const body = format === 'csv' ? toCSV(m.table)
+    : toJSON(m.table, { map: { name: map?.label ?? '' }, exported: new Date().toISOString() });
+  const blob = new Blob([format === 'csv' ? '\ufeff' + body : body], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${m.table.name}.${format}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function highlight(h: { populations: string[]; terms: string[] }) {
   const ids = [...h.populations, ...h.terms];
   const mapImp = active.value?.mapImp;
@@ -417,6 +454,10 @@ defineExpose({ registerMap, setActiveMap, onResourceSelected, ask, clearConversa
 .fc-msg { display: flex; flex-direction: column; margin-bottom: 10px; }
 .fc-msg.user { align-items: flex-end; }
 .fc-bubble { max-width: 92%; padding: 7px 10px; border-radius: 10px; white-space: pre-line; line-height: 1.4; word-break: break-word; }
+.fc-line { white-space: normal; }
+.fc-line.bullet { padding-left: 1em; text-indent: -1em; }
+.fc-line.sub { padding-left: 2em; }
+.fc-line.gap { height: 0.6em; }
 .fc-msg.user .fc-bubble { background: #4f46e5; color: #fff; border-bottom-right-radius: 3px; }
 .fc-msg.bot .fc-bubble { background: #f3f4f6; border-bottom-left-radius: 3px; }
 .fc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0; margin-top: 6px; }

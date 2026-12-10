@@ -126,6 +126,36 @@ export interface Answer {
   resultIds?: string[];
   /** What resultIds are; default Population. */
   resultType?: 'Population' | 'Cell';
+  /** The answer's list items (nerves, structures, …), so answers for several subjects can be combined. */
+  items?: string[];
   /** For a yes/no question: the answer (shown first, "Yes. …" / "No. …"). */
   verdict?: boolean;
+  /** The full result as a table, for download (the text shows a summary). */
+  table?: ResultTable;
+}
+
+/** A result as rows and columns: every row of it, where the text only shows the first few. */
+export interface ResultTable {
+  /** file name without extension, e.g. "perturbation-vagus-nerve" */
+  name: string;
+  columns: string[];
+  rows: string[][];
+  /** What the table answers and how it was found (added by the chat; kept in the JSON download). */
+  context?: TableContext;
+}
+
+export interface TableContext {
+  question: string;
+  /** the answer's first line, e.g. "Found 6 populations terminating in urinary bladder" */
+  answer: string;
+  map: { uuid: string; species?: string; taxon?: string; sckan_release?: string };
+  /** names in the question and what they were read as */
+  understood_as: { label: string; value: string; id?: string }[];
+  method: { intent?: string; queries: string[]; plan?: string; set?: string };
+  /** where the question sits in the conversation: the questions before it and, for a follow-up, the set it was about */
+  conversation: {
+    earlier: { question: string; answer?: string }[];
+    /** for a question about the current set ("what do they express?"): what "they" were, and the questions that made them */
+    refers_to?: { set: string; size: number; kind: string; made_by: string[]; ids: string[] };
+  };
 }

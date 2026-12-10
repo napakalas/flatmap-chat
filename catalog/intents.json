@@ -826,13 +826,25 @@
         "effect of stimulating {LOCATION}"
       ],
       "executor": {
-        "kind": "competency",
-        "queryId": "20",
-        "params": {
-          "loc": "feature_id"
-        }
+        "kind": "script",
+        "steps": [
+          {
+            "id": "pops",
+            "query": "29",
+            "params": {
+              "feature_id": "$loc"
+            }
+          },
+          {
+            "id": "nodes",
+            "query": "43",
+            "params": {
+              "path_id": "$pops.path_id"
+            }
+          }
+        ]
       },
-      "answer": "nodes"
+      "answer": "perturbation"
     },
     {
       "id": "where_is",

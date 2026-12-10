@@ -70,7 +70,7 @@ test('follow-ups: refine by phenotype, then pronoun in one batched request', asy
   const c = await chat.ask('where are their somas');
   assert.equal(c.intentId, 'soma_of');
   assert.equal(cq.calls.length - before, 1);
-  assert.match(c.text, /kblad 1 soma: pelvic ganglion/);
+  assert.match(c.text, /^kblad 1 soma \(1\):\n• pelvic ganglion$/);
   assert.ok((a.resultIds ?? []).length > 1);
 });
 
@@ -119,7 +119,7 @@ test('describe a population: SCKAN label, phenotype, route sentence, nodes by ro
   reset(chat);
   const a = await chat.ask('tell me about keast 1');
   assert.match(a.text, /^kblad 1 \(neuron type kblad 1, parasympathetic postganglionic\)/);
-  assert.match(a.text, /soma: pelvic ganglion/);
+  assert.match(a.text, /\n• Soma: pelvic ganglion\n/);
   assert.deepEqual(a.highlight?.populations, [KEAST_1]);
 });
 
@@ -143,7 +143,7 @@ test('phenotype lists and counts are answered from the map index without a reque
   const a = await chat.ask('how many neurons are on this map');
   const b = await chat.ask('show all sympathetic preganglionic neurons');
   assert.equal(cq.calls.length, before);
-  assert.match(a.text, /^334 populations on this map: 89 sympathetic postganglionic/);
+  assert.match(a.text, /^334 populations on this map:\n• 89 sympathetic postganglionic\n• 61 sensory\n/);
   assert.match(b.text, /^Found 47 sympathetic preganglionic populations/);
 });
 
