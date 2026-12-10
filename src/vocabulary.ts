@@ -51,13 +51,39 @@ export const SPECIES: SpeciesConcept[] = [
   { id: 'NCBITaxon:9823', label: 'pig', synonyms: ['Sus scrofa', 'swine', 'porcine'] },
   { id: 'NCBITaxon:9685', label: 'cat', synonyms: ['Felis catus', 'feline'] },
   { id: 'NCBITaxon:9615', label: 'dog', synonyms: ['Canis lupus familiaris', 'canine'] },
+  { id: 'NCBITaxon:9544', label: 'macaque', synonyms: ['Macaca mulatta', 'rhesus macaque', 'rhesus monkey'] },
+  { id: 'NCBITaxon:10141', label: 'guinea pig', synonyms: ['Cavia porcellus'] },
 ];
 
-/** Both rat taxa (genus and species) count as the same animal for the chat. */
+/** Taxa the chat treats as one animal: a map may name the genus (Rattus) while SCKAN records the
+ *  species (Rattus norvegicus), so a direct comparison of IDs would match nothing. */
+const SAME_ANIMAL: string[][] = [
+  ['NCBITaxon:10114', 'NCBITaxon:10116'],                     // Rattus, Rattus norvegicus
+  ['NCBITaxon:10088', 'NCBITaxon:10090'],                     // Mus, Mus musculus
+  ['NCBITaxon:9823', 'NCBITaxon:9825'],                       // Sus scrofa, domestic pig
+  ['NCBITaxon:9615', 'NCBITaxon:9612'],                       // dog, Canis lupus
+];
 export function sameSpecies(a?: string, b?: string): boolean {
   if (!a || !b) return false;
-  const rat = ['NCBITaxon:10114', 'NCBITaxon:10116'];
-  return a === b || (rat.includes(a) && rat.includes(b));
+  return a === b || SAME_ANIMAL.some((g) => g.includes(a) && g.includes(b));
+}
+
+/** Taxa above species that SCKAN records knowledge for: it holds for every map's animal (all mammals). */
+const GENERAL_TAXA: Record<string, string> = {
+  'NCBITaxon:40674': 'mammals',
+  'NCBITaxon:9347': 'placental mammals',
+  'NCBITaxon:7742': 'vertebrates',
+};
+export function isGeneralTaxon(id: string): boolean { return id in GENERAL_TAXA; }
+
+/** Does knowledge recorded for `taxon` hold for the map's animal (the same animal, or all mammals)? */
+export function appliesTo(taxon: string, mapTaxon: string): boolean {
+  return sameSpecies(taxon, mapTaxon) || isGeneralTaxon(taxon);
+}
+
+/** Everyday name of a taxon ("NCBITaxon:10116" -> "rat", "NCBITaxon:40674" -> "mammals"). */
+export function speciesLabel(id: string): string {
+  return GENERAL_TAXA[id] ?? SPECIES.find((s) => sameSpecies(s.id, id))?.label ?? id.replace(/^NCBITaxon:/, 'taxon ');
 }
 
 export const ROLES: Record<string, string> = {

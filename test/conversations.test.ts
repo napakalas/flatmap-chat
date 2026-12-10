@@ -26,6 +26,19 @@ const PREGANGLIONIC_UPSTREAM = /^4 preganglionic populations project onto them:\
 
 const DIALOGUES: Dialogue[] = [
   {
+    // species from query 42: the map's species first, the rest after; the set can be narrowed by species
+    name: 'species: sympathetic populations → only the rat ones → which of them are human; cell types say none are rat',
+    turns: [
+      { say: 'show all sympathetic neurons', intent: 'populations_by_phenotype',
+        text: /^Found 136 sympathetic populations \(38 recorded in rat, 32 for mammals in general, 48 only in human, 7 only in mouse, 4 only in cat, 4 in several species \(human, dog, pig\) and 3 only in dog\):\nRecorded in rat:\n• mmset4 9/ },
+      { say: 'only the rat ones', local: true,
+        text: /^38 of the 136 sympathetic populations are recorded in rat:\n• mmset4 9(?:.*\n)+…and 26 more \(highlighted on the map\)\.\n32 more are recorded for mammals in general\.$/ },
+      { say: 'which of them are human?', local: true, text: /^1 of the 38 sympathetic populations recorded in rat is recorded in human:\n• mmset4 9/ },
+      { say: 'which cell types are in the dorsal root ganglion', intent: 'cells_at_location',
+        text: /\nSpecies: none recorded in rat, 63 only in human, 61 only in mouse, 14 in several species \(mouse, guinea pig, macaque, human\), 13 only in macaque and 10 only in guinea pig\.$/ },
+    ],
+  },
+  {
     // two phenotypes joined by "connected": the ones at the place anchor, the others come through connections
     name: 'connected preganglionic and postganglionic neurons terminating at the bladder → their somas',
     turns: [
@@ -40,7 +53,7 @@ const DIALOGUES: Dialogue[] = [
     turns: [
       // (no gene expression request: none of them shares nodes with a cell type)
       { say: 'motoric populations with gene expression', intent: 'gene_expression_of',
-        text: /^None of the 12 motor populations share anatomical nodes with cell types that express genes\. They share no nodes with any cell type .*\n\(Gene expression is recorded for cell types, not populations: populations → cell types \(query 36\) → gene expression \(query 34\)\.\)\nThe 12 motor populations:\n• kblad 9/ },
+        text: /^None of the 12 motor populations share anatomical nodes with cell types that express genes\. They share no nodes with any cell type .*\n\(Gene expression is recorded for cell types, not populations: populations → cell types \(query 36\) → gene expression \(query 34\)\.\)\nThe 12 motor populations \(1 recorded in rat, 7 for mammals in general and 4 only in human\):\nRecorded in rat:\n• kblad 9/ },
       { say: 'Where are their somas?', intent: 'soma_of', text: /^kblad 9 soma: lamina IX/ },
       { say: 'do they have gene expression', intent: 'gene_expression_of', local: true, text: /^No\. None of the 12 motor populations/ },
       { say: 'within these populations, get all cell types', intent: 'cells_of_population', local: true,
@@ -82,7 +95,7 @@ const DIALOGUES: Dialogue[] = [
     name: 'pig: bladder → "which ones preganglion"',
     map: 'pig',
     turns: [
-      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in', text: /^Found 6 populations terminating in urinary bladder:/ },
+      { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in', text: /^Found 6 populations terminating in urinary bladder \(none recorded in pig and 6 only in rat\):\nOnly in rat:\n/ },
       { say: 'which ones preganglion', intent: 'connected_with_phenotype', text: PREGANGLIONIC_UPSTREAM },
     ],
   },
@@ -107,48 +120,48 @@ const DIALOGUES: Dialogue[] = [
       { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
       { say: 'which of them are sensory', text: /^2 of the 6 populations terminating in urinary bladder are sensory:\n• kblad 10: .*\n• kblad 11: /, local: true },
       // ... a phenotype that can't go with "sensory" switches the filter, on the 6 (not on the 2 sensory)
-      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic:/, local: true },
+      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic(?: \(.*\))?:/, local: true },
     ],
   },
   {
     name: 'bladder → "only the sympathetic ones"',
     turns: [
       { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
-      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic:/, local: true },
+      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic(?: \(.*\))?:/, local: true },
     ],
   },
   {
     name: 'T1: filters switch on the base set ("now the parasympathetic ones"), and narrow when they overlap',
     turns: [
       { say: 'Which neurons have their soma in the T1 segment of thoracic spinal cord?', intent: 'populations_soma_in', slots: { loc: 'UBERON:0006457' },
-        text: /^Found 5 populations with soma in T1 segment of thoracic spinal cord:/ },
-      { say: 'Only the sympathetic ones', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic:/, local: true },
+        text: /^Found 5 populations with soma in T1 segment of thoracic spinal cord \(3 for mammals in general, 1 only in human and 1 in several species \(human, dog, pig\)\):\nRecorded for mammals in general:\n/ },
+      { say: 'Only the sympathetic ones', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic(?: \(.*\))?:/, local: true },
       // sympathetic and parasympathetic can't co-occur: the filter is replaced, on the 5 found in T1
       { say: 'now the parasympathetic ones',
         text: /^None of the 5 populations with soma in T1 segment of thoracic spinal cord are parasympathetic \(they are 5 sympathetic preganglionic\)\.$/ },
       // back to sympathetic, then narrow: sympathetic and preganglionic overlap
-      { say: 'and the sympathetic ones', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic:/, local: true },
-      { say: 'which of them are preganglionic', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic preganglionic:/, local: true },
+      { say: 'and the sympathetic ones', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic(?: \(.*\))?:/, local: true },
+      { say: 'which of them are preganglionic', text: /^All 5 populations with soma in T1 segment of thoracic spinal cord are sympathetic preganglionic(?: \(.*\))?:/, local: true },
     ],
   },
   {
     name: 'bladder: narrow, switch one filter, keep the compatible one, then "instead"',
     turns: [
       { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
-      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic:/, local: true },
-      { say: 'which of them are postganglionic', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic postganglionic:/, local: true },
+      { say: 'only the sympathetic ones', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic(?: \(.*\))?:/, local: true },
+      { say: 'which of them are postganglionic', text: /^3 of the 6 populations terminating in urinary bladder are sympathetic postganglionic(?: \(.*\))?:/, local: true },
       // parasympathetic replaces sympathetic; postganglionic stays
       { say: 'now the parasympathetic ones', text: /^1 of the 6 populations terminating in urinary bladder is parasympathetic postganglionic:\n• kblad 1: /, local: true },
       // "instead" replaces all filters
-      { say: 'the sensory ones instead', text: /^2 of the 6 populations terminating in urinary bladder are sensory:/, local: true },
+      { say: 'the sensory ones instead', text: /^2 of the 6 populations terminating in urinary bladder are sensory(?: \(.*\))?:/, local: true },
     ],
   },
   {
     name: 'a phenotype with its own question words is a new question, not a filter',
     turns: [
       { say: 'which neurons innervate the bladder', intent: 'populations_terminating_in' },
-      { say: 'show all sympathetic neurons', intent: 'populations_by_phenotype', text: /^Found 136 sympathetic populations:/ },
-      { say: 'only the preganglionic ones', text: /^47 of the 136 sympathetic populations are preganglionic:/, local: true },
+      { say: 'show all sympathetic neurons', intent: 'populations_by_phenotype', text: /^Found 136 sympathetic populations \(38 recorded in rat, 32 for mammals in general, 48 only in human, .*\):\nRecorded in rat:\n/ },
+      { say: 'only the preganglionic ones', text: /^47 of the 136 sympathetic populations are preganglionic(?: \(.*\))?:/, local: true },
     ],
   },
   {
@@ -165,7 +178,7 @@ const DIALOGUES: Dialogue[] = [
     turns: [
       { say: 'populations terminating in bladder', intent: 'populations_terminating_in', slots: { loc: BLADDER } },
       { say: 'what about in liver', intent: 'populations_terminating_in', slots: { loc: 'UBERON:0002107' },
-        text: /^Found 3 populations terminating in liver:/ },
+        text: /^Found 3 populations terminating in liver \(1 recorded in rat and 2 only in human\):\nRecorded in rat:\n• liver 113/ },
       // all three go into the lookup (and none shares nodes with cell types), so all three are named
       { say: 'then, do they have related cells', intent: 'cells_of_population', slots: { pop: 'liver:113 ; liver:121 ; liver:126' },
         text: /^No cell types share anatomical nodes with liver 113, liver 121 and liver 126\. On this map, 16 populations do:/, local: true },

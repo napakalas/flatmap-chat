@@ -4,7 +4,7 @@
 import type { EntityType, LexiconEntry, Row } from './types.ts';
 import type { CompetencyClient } from './executor.ts';
 import { LIST_SEP } from './executor.ts';
-import { PHENOTYPES, ROLES, SPECIES, phenotypeLabel } from './vocabulary.ts';
+import { PHENOTYPES, ROLES, SPECIES, appliesTo, isGeneralTaxon, phenotypeLabel, sameSpecies, speciesLabel } from './vocabulary.ts';
 
 export type TermKind = 'neuron population' | 'cell precision' | 'nerve' | 'attribute' | 'anatomical';
 
@@ -15,6 +15,20 @@ export interface TermInfo {
   kind: TermKind;
   synonyms: string[];
   phenotypes: string[];     // populations only
+  /** Species a population or cell precision is recorded for (query 42 `taxon_id`); absent from older servers. */
+  taxa?: string[];
+}
+
+/** Group label for those recorded for several other species together. */
+export const SEVERAL = 'several species';
+
+/** A group of populations or cell types recorded for the same species. */
+export interface SpeciesGroup {
+  /** 'map': recorded for the map's own species; 'general': for mammals in general (so for it too);
+   *  'other': only for other species; 'none': no species recorded */
+  kind: 'map' | 'general' | 'other' | 'none';
+  label: string;
+  ids: string[];
 }
 
 export interface MapIndexData {
@@ -46,6 +60,7 @@ export function termsFromRows(rows: Row[]): TermInfo[] {
     kind: (r.kind as TermKind) ?? 'anatomical',
     synonyms: r.synonym ? r.synonym.split(LIST_SEP).filter(Boolean) : [],
     phenotypes: r.phenotype ? r.phenotype.split(LIST_SEP).filter(Boolean) : [],
+    ...(r.taxon_id !== undefined ? { taxa: r.taxon_id.split(LIST_SEP).filter(Boolean) } : {}),
   }));
 }
 
@@ -122,6 +137,76 @@ export class MapIndex {
   }
 
   /** Display name: populations by their short ID name, everything else by label. */
+  /** The map's own species (index.json `taxon`), set by the chat. */
+  mapTaxon?: string;
+
+  /** Does the server record species for this map's terms (query 42 with `taxon_id`)? */
+  hasSpecies(): boolean {
+    return this.data.terms.some((t) => t.taxa !== undefined);
+  }
+
+  /** Species a population or cell precision is recorded for (empty when none, or not loaded). */
+  taxaOf(id: string): string[] { return this.byId.get(id)?.taxa ?? []; }
+
+  /** Is it recorded for this species (genus and species count as one animal), or for mammals in general? */
+  inSpecies(id: string, taxon: string): boolean { return this.taxaOf(id).some((t) => appliesTo(t, taxon)); }
+
+  /** Recorded for this species itself (not only for mammals in general)? */
+  inSpeciesItself(id: string, taxon: string): boolean { return this.taxaOf(id).some((t) => sameSpecies(t, taxon)); }
+
+  /** "rat", "mouse and human", "" */
+  speciesNames(id: string): string {
+    const names = [...new Set(this.taxaOf(id).map(speciesLabel))];
+    return names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  }
+
+  /**
+   * Populations or cell types grouped by species: the map's own species first (including those
+   * recorded for it and others), then each other species or combination, largest first, then
+   * those with no species recorded. Undefined when the server doesn't give species.
+   */
+  speciesGroups(ids: string[]): SpeciesGroup[] | undefined {
+    if (!this.hasSpecies()) return undefined;
+    const mine: string[] = [], general: string[] = [], none: string[] = [];
+    const other = new Map<string, string[]>();
+    for (const id of ids) {
+      if (this.mapTaxon && this.inSpeciesItself(id, this.mapTaxon)) mine.push(id);
+      else if (this.taxaOf(id).some(isGeneralTaxon)) general.push(id);
+      else if (!this.taxaOf(id).length) none.push(id);
+      else {
+        // one other species each; those recorded for several together share one group
+        const k = new Set(this.taxaOf(id).map(speciesLabel)).size > 1 ? SEVERAL : this.speciesNames(id);
+        other.set(k, [...(other.get(k) ?? []), id]);
+      }
+    }
+    const mapName = this.mapTaxon ? speciesLabel(this.mapTaxon) : 'this species';
+    return [
+      ...(mine.length ? [{ kind: 'map' as const, label: mapName, ids: mine }] : []),
+      ...(general.length ? [{ kind: 'general' as const, label: [...new Set(general.flatMap((id) => this.taxaOf(id).filter(isGeneralTaxon)).map(speciesLabel))].join(' and '), ids: general }] : []),
+      ...[...other].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([label, g]) => ({ kind: 'other' as const, label, ids: g })),
+      ...(none.length ? [{ kind: 'none' as const, label: 'no species recorded', ids: none }] : []),
+    ];
+  }
+
+  /** "8 recorded in rat, 3 only in human, 1 with no species recorded" (undefined when all are the map's species). */
+  speciesSummary(ids: string[], noun = 'populations'): string | undefined {
+    const groups = this.speciesGroups(ids);
+    if (!groups || (groups.length === 1 && groups[0].kind === 'map')) return undefined;
+    const mapName = this.mapTaxon ? speciesLabel(this.mapTaxon) : 'this species';
+    const parts = groups.map((g) => g.kind === 'map' ? `${g.ids.length} recorded in ${g.label}`
+      : g.kind === 'general' ? `${g.ids.length} for ${g.label} in general`
+      : g.kind === 'none' ? `${g.ids.length} with no species recorded`
+      : g.label === SEVERAL ? `${g.ids.length} in ${SEVERAL} (${[...new Set(g.ids.flatMap((id) => this.taxaOf(id).map(speciesLabel)))].join(', ')})`
+      : `${g.ids.length} only in ${g.label}`);
+    if (!groups.some((g) => g.kind === 'map' || g.kind === 'general')) parts.unshift(`none recorded in ${mapName}`);
+    return parts.length > 2 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts.join(' and ');
+  }
+
+  /** The IDs in species order (the map's species first), for lists and highlighting. */
+  bySpecies(ids: string[]): string[] {
+    return this.speciesGroups(ids)?.flatMap((g) => g.ids) ?? ids;
+  }
+
   labelOf(id: string): string {
     const t = this.byId.get(id);
     if (!t) return SPECIES.find((s) => s.id === id)?.label ?? PHENOTYPES.find((p) => p.id === id)?.label ?? id;

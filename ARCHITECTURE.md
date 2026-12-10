@@ -1,6 +1,6 @@
 # flatmap-chat: architecture
 
-Status: draft 10 (2026-12-10). Describes the code as it is in this repository, then what is planned.
+Status: draft 11 (2026-12-10). Describes the code as it is in this repository, then what is planned.
 
 ## 1. Goal
 
@@ -77,7 +77,7 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
 | Change | Purpose |
 |---|---|
 | **query 41** | Search by name: terms whose label, long label or synonym contains the text (`match: contains`, case-insensitive). Used for words the map index doesn't know. |
-| **query 42** | All names of a source: for a map, its terms plus the cell precisions of its SCKAN release and their attributes, with synonyms and phenotypes. The chat's name index. |
+| **query 42** | All names of a source: for a map, its terms plus the cell precisions of its SCKAN release and their attributes, with synonyms, phenotypes and, for populations and cell precisions, the species they are recorded for (`taxon_id`, from `path_taxons`). The chat's name index. |
 | **query 43** | Nodes of populations by role, or populations with a role at a location (soma, axon, terminal, sensory terminal, dendrite), including the location's children. |
 | **queries 9, 10** | A location now also matches its children, so "urinary bladder" finds the nerves reaching its neck and fundus. |
 | `match: contains` | New parameter option in `definition.py`, documented in `docs/Competency.rst`. |
@@ -136,6 +136,12 @@ The chat uses queries 3, 4, 5, 10, 11, 16, 20, 22, 23, 25–29 and 33–38 of th
 - **An empty filter explains and expands.** "Which ones are preganglionic?" after the bladder: none are (they are 3 sympathetic postganglionic, 2 sensory and 1 parasympathetic postganglionic), but 4 preganglionic populations project onto them (kblad 5 → kblad 1, kblad 6–8 → kblad 2–4). Only direct connections (one synapse either way) are followed. Preganglionic neurons end in ganglia, not organs, so the useful answer is one step back along forward connections.
 - **Corrections** ("I mean …", "no, …", "actually …") replace the previous turn: they are answered in the context that turn was asked in, and refer to the same set if it did. The answer shows what it replaced.
 - **Other follow-ups.** "What about X" asks the same question about another name of the same kind. A question that names nothing and doesn't refer to the set ("what nerves are related?") continues with the current subject, but only when it can't be answered on its own ("how many neurons are on this map" stays map-wide).
+- **Species.** Populations and cell types are shown whatever species their knowledge comes from, since they are on the map either way, but lists put the map's own species first:
+  - The heading gives a summary, e.g. "Found 136 sympathetic populations (38 recorded in rat, 32 for mammals in general, 48 only in human, …)". Sections follow in that order: recorded in the map's species, recorded for mammals in general (it holds for this animal too), each other species, several species together, and no species recorded. Highlighting follows the same order.
+  - Cell type lists keep their layout, with the map's species first within each group, and end with a species line. Today no cell type is recorded for rat: "Species: none recorded in rat, 63 only in human, 61 only in mouse, …".
+  - Species match by animal, not by ID: a map can name the genus (*Rattus*, 10114) while SCKAN records the species (*Rattus norvegicus*, 10116); the same for mouse, pig and dog.
+  - "only the rat ones", "which of them are human?" narrow the current set to what is recorded for that species itself; knowledge recorded for mammals in general is mentioned, not counted.
+  - With a server whose query 42 has no species, lists are as before.
 - **Cell types use what the map really has.** Today all 161 cell precisions have their soma in the dorsal root ganglion (62 also in the trigeminal ganglion), and only 16 populations share nodes with them (pain1 1–9, pain1 12, pain2 4–9). The chat reads this from the server once per map rather than assuming it, and uses it to:
   - answer "none" questions without a request, saying where cell types are
   - offer cell questions only where they have answers
@@ -231,6 +237,6 @@ Local competency database; rat `3c59e06f-…` and pig `e23fe22d-…`, both on SC
 | a question | usually 0–1 requests (2 with a fallback or intersection), 0.1–0.4 s; gene expression for the whole map once (~0.05 s) | same |
 | bundle | 445 kB (167 kB gzip), of which ~270 kB is the `compromise` tagger | |
 | eval (`eval/questions.jsonl`, 42 questions) | 41/42 | 41/42 (gastint 1 is on neither map) |
-| tests | 52, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
+| tests | 54, offline, replaying `test/fixtures`, including conversation tests (`test/conversations.test.ts`) checked turn by turn | |
 
 Re-record the fixtures against a server with `CQ_SERVER=<url> npm test`. The eval questions are a smoke test, not an accuracy figure.

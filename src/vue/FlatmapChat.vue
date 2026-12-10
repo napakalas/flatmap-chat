@@ -202,7 +202,7 @@ function activate(m: MapState) {
 
 async function load(m: MapState) {
   if (active.value === m) state.value = 'loading';
-  const indexKey = `flatmap-chat:index:${m.uuid}`;
+  const indexKey = `flatmap-chat:index:v2:${m.uuid}`;   // v2: query 42 with species
   try {
     m.chat = await FlatmapChat.create({
       competency: new HttpCompetencyClient(props.flatmapAPI),

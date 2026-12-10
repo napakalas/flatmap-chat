@@ -13,7 +13,7 @@ import { Executor, type CompetencyClient } from './executor.ts';
 import { buildAnswer, populationAnswer } from './answers.ts';
 import { MapIndex, loadMapIndex, loadCellSites, loadCellPopulations, termsFromRows, type MapIndexData, type TermKind } from './mapindex.ts';
 import { Session, stripCorrection, type Focus, type SessionState } from './session.ts';
-import { PHENOTYPES, SPECIES, phenotypeConcept, sameSpecies } from './vocabulary.ts';
+import { PHENOTYPES, SPECIES, isGeneralTaxon, phenotypeConcept, sameSpecies, speciesLabel } from './vocabulary.ts';
 import type { LLMAdapter } from './llm/adapter.ts';
 import { parseFrame, formLabel, type Frame } from './frame.ts';
 import { schemaPath, describePath } from './planner.ts';
@@ -96,6 +96,7 @@ export class FlatmapChat {
   private constructor(opts: ChatOptions, data: MapIndexData) {
     this.opts = opts;
     this.index = new MapIndex(data);
+    this.index.mapTaxon = opts.taxon;
     this.lexicon = new Lexicon(this.index.lexiconEntries());
     this.router = new Router(opts.catalog, opts.embedder);
     this.executor = new Executor(opts.competency, { sourceId: opts.mapUuid, taxon: opts.taxon,
@@ -433,6 +434,37 @@ export class FlatmapChat {
     };
   }
 
+  /** The current set narrowed to populations or cell types recorded for some species. */
+  private speciesFilter(focus: Focus, taxa: string[]): Answer {
+    const ids = focus.resultIds ?? [];
+    const kind = focus.resultType ?? 'Population';
+    const label = focus.setLabel ?? (kind === 'Cell' ? 'cell types' : 'populations');
+    const name = [...new Set(taxa.map(speciesLabel))].join(' or ');
+    // recorded for the species itself; knowledge recorded for mammals in general is mentioned, not counted
+    const hits = ids.filter((id) => taxa.some((t) => this.index.inSpeciesItself(id, t)));
+    const general = ids.filter((id) => !hits.includes(id) && this.index.taxaOf(id).some(isGeneralTaxon));
+    const generalNote = general.length ? ` ${general.length} more ${general.length > 1 ? 'are' : 'is'} recorded for mammals in general.` : '';
+    const N = ids.length;
+    const base: Partial<Answer> = {
+      intentId: focus.intentId ?? 'species_filter', slots: focus.slots ?? {}, verdict: hits.length > 0,
+      interpretation: [{ label: 'Of', value: `${N} ${label}` }, { label: 'Species', value: name }],
+    };
+    if (!hits.length) {
+      const summary = this.index.speciesSummary(ids, kind === 'Cell' ? 'cell types' : 'populations');
+      return { ...base, text: `None of the ${N} ${label} are recorded in ${name}${summary ? ` (${summary})` : ''}.`, resultIds: [] } as Answer;
+    }
+    const head = `${hits.length === N ? `All ${N}` : `${hits.length} of the ${N}`} ${label} ${hits.length === 1 && N > 1 ? 'is' : 'are'} recorded in ${name}`;
+    const ans: Answer = kind === 'Cell'
+      ? { ...base, text: `${head}:\n${hits.slice(0, 12).map((c) => `• ${this.index.labelOf(c)}`).join('\n')}${hits.length > 12 ? `\n…and ${hits.length - 12} more.` : ''}`,
+          resultIds: hits, resultType: 'Cell' } as Answer
+      : populationAnswer(this.index, hits, head, base, false);
+    if (generalNote) ans.text += `\n${generalNote.trim()}`;
+    ans.setLabel = `${label} recorded in ${name}`;
+    ans.setBase = { ids, label };
+    ans.setFilters = [];
+    return ans;
+  }
+
   private runIntent(intent: Intent, slots: Record<string, string>): Promise<Row[]> {
     if (intent.executor.kind === 'local') return this.executor.run(intent, slots);
     return withTimeout(this.opts.queryTimeoutMs ?? QUERY_TIMEOUT_MS, (signal) => this.executor.run(intent, slots, signal));
@@ -602,6 +634,10 @@ export class FlatmapChat {
         };
       }
     }
+
+    // 2b. The current set by species: "only the rat ones", "which of them are human?"
+    const setSpecies = link.mentions.filter((m) => m.candidates[0].type === 'Species').map((m) => m.candidates[0].iri);
+    if (onSet && setSpecies.length && this.index.hasSpecies()) return this.speciesFilter(focus, setSpecies);
 
     // 3. Species: the map's own species is just context; another one is either the subject
     //    of a species question (query 16) or a request to open that species' map.

@@ -2,7 +2,7 @@
 // The optional LLM may reword `text`; the facts always come from here.
 
 import type { Answer, Intent, Row } from './types.ts';
-import { MapIndex } from './mapindex.ts';
+import { MapIndex, SEVERAL } from './mapindex.ts';
 import { LIST_SEP } from './executor.ts';
 import { PHENOTYPES, ROLES, phenotypeLabel } from './vocabulary.ts';
 
@@ -45,14 +45,35 @@ function knownLabels(rows: Row[]): Record<string, string> {
 
 const MAX_ROUTE = 100;   // list lines show the start of the route sentence; "tell me about" shows it all
 
-export function populationAnswer(index: MapIndex, ids: string[], head: string, base: Partial<Answer>): Answer {
-  const lines = ids.slice(0, MAX_LIST).map((p) => {
+export function populationAnswer(index: MapIndex, ids: string[], head: string, base: Partial<Answer>, bySpecies = true): Answer {
+  const line = (p: string) => {
     const d = index.describePopulation(p);
     return `• ${d.length > MAX_ROUTE ? d.slice(0, d.lastIndexOf(' ', MAX_ROUTE)) + ' …' : d}`;
-  });
-  const more = ids.length > MAX_LIST ? `\n…and ${ids.length - MAX_LIST} more (highlighted on the map).` : '';
-  return { ...base, text: `${head}:\n${lines.join('\n')}${more}`, resultIds: ids, resultType: 'Population',
-           highlight: { populations: ids, terms: [] } } as Answer;
+  };
+  // populations recorded for the map's species first, then other species, then none recorded;
+  // all are shown (the map is the same whatever species the knowledge came from)
+  const summary = bySpecies ? index.speciesSummary(ids) : undefined;
+  const groups = summary ? index.speciesGroups(ids)! : undefined;
+  const ordered = groups ? groups.flatMap((g) => g.ids) : ids;
+  const lines: string[] = [];
+  let shown = 0;
+  for (const g of groups ?? [{ kind: 'map' as const, label: '', ids }]) {
+    if (shown >= MAX_LIST) break;
+    if (groups) lines.push(g.kind === 'map' ? `Recorded in ${g.label}:` : g.kind === 'general' ? `Recorded for ${g.label} in general:`
+      : g.kind === 'none' ? 'No species recorded:' : g.label === SEVERAL ? `In ${SEVERAL}:` : `Only in ${g.label}:`);
+    const take = g.ids.slice(0, MAX_LIST - shown);
+    lines.push(...take.map(line));
+    shown += take.length;
+  }
+  const more = ids.length > shown ? `\n…and ${ids.length - shown} more (highlighted on the map).` : '';
+  return { ...base, text: `${head}${summary ? ` (${summary})` : ''}:\n${lines.join('\n')}${more}`, resultIds: ordered, resultType: 'Population',
+           highlight: { populations: ordered, terms: [] } } as Answer;
+}
+
+/** "\nSpecies: none recorded in rat; 61 only in mouse, …" for a list of cell types ('' when all are the map's species or unknown). */
+function cellSpecies(index: MapIndex, ids: string[]): string {
+  const s = index.speciesSummary(ids, 'cell types');
+  return s ? `\nSpecies: ${s}.` : '';
 }
 
 export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<string, string>, rows: Row[]): Answer {
@@ -258,6 +279,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
           const key = [...nodes].filter(Boolean).sort().join(' + ');
           groups.set(key, [...(groups.get(key) ?? []), id]);
         }
+        for (const [k, cells] of groups) groups.set(k, index.bySpecies(cells));
         const ordered = [...groups].sort((a, b) => b[0].split(' + ').length - a[0].split(' + ').length || a[1].length - b[1].length);
         const ids = ordered.flatMap(([, cells]) => cells);
         const top = ordered[0][0].split(' + ').length;
@@ -270,7 +292,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
         });
         const total = `${ids.length} cell type${ids.length > 1 ? 's' : ''} share${ids.length > 1 ? '' : 's'} anatomical nodes with ${subject}`;
         return { ...base, resultIds: ids, resultType: 'Cell',
-                 text: `${total}:\n${parts.join('\n')}\nShared nodes suggest, but do not prove, that a cell type belongs to a population; sharing more of them is a closer match.` };
+                 text: `${total}:\n${parts.join('\n')}${cellSpecies(index, ids)}\nShared nodes suggest, but do not prove, that a cell type belongs to a population; sharing more of them is a closer match.` };
       }
       if (intent.id === 'cells_at_location') {
         // Say which part of the cell is at the place: the skin holds the sensory terminals of
@@ -283,6 +305,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
           if (!cells.includes(r.cell_id)) cells.push(r.cell_id);
           byRole.set(role, cells);
         }
+        for (const [role, cells] of byRole) byRole.set(role, index.bySpecies(cells));
         const ids = [...new Set([...byRole.values()].flat())];
         const plural = (role: string) => (role === 'soma' ? 'soma' : `${role}s`);
         const names = (cells: string[]) => `${cells.slice(0, MAX_LIST).map((c) => index.labelOf(c)).join(', ')}${cells.length > MAX_LIST ? `, … (${cells.length - MAX_LIST} more)` : ''}`;
@@ -290,16 +313,16 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
         const text = groups.length === 1
           ? `${ids.length} cell type${ids.length > 1 ? 's have their' : ' has its'} ${plural(groups[0][0])} in the ${subject}:\n${names(groups[0][1])}`
           : `${ids.length} cell types have a part in the ${subject}:\n${groups.map(([role, cells]) => `• ${plural(role)} (${cells.length}): ${names(cells)}`).join('\n')}`;
-        return { ...base, text, resultIds: ids, resultType: 'Cell' };
+        return { ...base, text: text + cellSpecies(index, ids), resultIds: ids, resultType: 'Cell' };
       }
-      const ids = [...byCell.keys()];
+      const ids = index.bySpecies([...byCell.keys()]);
       const lines = ids.slice(0, MAX_LIST).map((id) => {
         const why = [...byCell.get(id)!].filter(Boolean);
         return `• ${index.labelOf(id)}${why.length && intent.id !== 'cells_with_attribute' ? ` (${intent.id === 'cells_of_population' ? 'shares' : 'at'}: ${why.slice(0, 3).join('; ')}${why.length > 3 ? '; …' : ''})` : ''}`;
       });
       const more = ids.length > MAX_LIST ? `\n…and ${ids.length - MAX_LIST} more.` : '';
       const note = intent.id === 'cells_of_population' ? '\nShared anatomical nodes suggest, but do not prove, that a cell type belongs to the population.' : '';
-      return { ...base, text: `Found ${ids.length} cell precision${ids.length > 1 ? 's' : ''} ${rel}:\n${lines.join('\n')}${more}${note}`, resultIds: ids, resultType: 'Cell' };
+      return { ...base, text: `Found ${ids.length} cell precision${ids.length > 1 ? 's' : ''} ${rel}:\n${lines.join('\n')}${more}${cellSpecies(index, ids)}${note}`, resultIds: ids, resultType: 'Cell' };
     }
     case 'cell_overview': {
       // map-wide: the cell precisions of the map's SCKAN release, grouped by the study in their label
@@ -314,7 +337,7 @@ export function buildAnswer(index: MapIndex, intent: Intent, slots: Record<strin
       const where = index.cellSites?.length ? `\nThey are recorded at: ${index.describeCellSites()}.` : '';
       // example questions are offered as follow-up buttons (guidance.followUps)
       return { ...base, resultIds: [], resultType: 'Cell',
-               text: `${cells.length} cell precisions (neuron precisions) are known for this map's SCKAN release, from ${byStudy.size} ${byStudy.size > 1 ? 'studies' : 'study'}: ${studies}.${where}\n`
+               text: `${cells.length} cell precisions (neuron precisions) are known for this map's SCKAN release, from ${byStudy.size} ${byStudy.size > 1 ? 'studies' : 'study'}: ${studies}.${where}${cellSpecies(index, cells.map((t) => t.id))}\n`
                  + 'You can ask about them by place, by neuron population or by gene:' };
     }
     case 'cell_properties': {
