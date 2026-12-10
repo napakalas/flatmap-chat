@@ -26,6 +26,15 @@ const PREGANGLIONIC_UPSTREAM = /^4 preganglionic populations project onto them:\
 
 const DIALOGUES: Dialogue[] = [
   {
+    // two phenotypes joined by "connected": the ones at the place anchor, the others come through connections
+    name: 'connected preganglionic and postganglionic neurons terminating at the bladder → their somas',
+    turns: [
+      { say: 'show me connected preganglionic and postganglionic neurons terminate at bladder', intent: 'connected_with_phenotype',
+        text: /^Found 4 postganglionic populations terminating in urinary bladder:\n(?:.*\n){4}No preganglionic populations terminating in urinary bladder on this map\. They reach it through synapses on the postganglionic ones:\n4 preganglionic populations project onto them:\n• kblad 5 \(parasympathetic preganglionic\) → kblad 1\n• kblad 6 \(sympathetic preganglionic\) → kblad 2\n• kblad 7 \(sympathetic preganglionic\) → kblad 3\n• kblad 8 \(sympathetic preganglionic\) → kblad 4$/ },
+      { say: 'where are their somas?', intent: 'soma_of', text: /kblad 8 soma: lamina VII/ },
+    ],
+  },
+  {
     // grammar words never go to the name search, and gene expression is planned through cell types
     name: 'motor populations with gene expression → their somas → do they have gene expression → within these, all cell types',
     turns: [

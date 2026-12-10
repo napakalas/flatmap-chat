@@ -380,6 +380,59 @@ export class FlatmapChat {
     return answer;
   }
 
+  /** Populations with one phenotype at a place, and those with another phenotype directly connected to them. */
+  private async planConnectedPhenotypes(L: LinkResult, phens: string[]): Promise<Answer | undefined> {
+    const route = await this.router.route(L);
+    const top = route.candidates.find((c) => c.intent.slots.phen && c.intent.id !== 'connected_with_phenotype' && c.intent.id !== 'populations_by_phenotype');
+    const script = this.router.intent('connected_with_phenotype');
+    if (!top || !script || Object.entries(top.intent.slots).some(([k, d]) => d.required && k !== 'phen' && !top.slots[k])) return undefined;
+    const name = (ph: string) => this.index.labelOf(ph) || ph.replace(/^phen:/, '');
+    const found = await Promise.all(phens.map((ph) => this.execute(top.intent, { ...top.slots, phen: ph }, 'rules')));
+    const anchors = phens.filter((_, i) => found[i].resultIds?.length);
+    const others = phens.filter((p) => !anchors.includes(p));
+    if (!anchors.length) {
+      return { ...found[0], text: `${found.map((a) => a.text).join('\n')}\nSo there are no connected pairs to show.`, resultIds: [] };
+    }
+    const parts: string[] = [];
+    const ids = new Set<string>();
+    const where = top.intent.id.replace(/^populations_/, "").replace(/_/g, " ");
+    for (const a of anchors) {
+      const ans = found[phens.indexOf(a)];
+      ans.resultIds!.forEach((id) => ids.add(id));
+      parts.push(ans.text);
+    }
+    const anchorIds = [...ids];
+    const plan: string[] = [];
+    for (const o of others) {
+      const none = found[phens.indexOf(o)].text;
+      const exp = await this.execute(script, { pop: anchorIds.join(' ; '), phen: o }, 'connections');
+      exp.resultIds?.forEach((id) => ids.add(id));
+      parts.push(`${none} They reach it through synapses on the ${anchors.map(name).join(' and ')} ones:\n${exp.text}`);
+      plan.push(`${name(o)} populations connected to them (query 26)`);
+    }
+    if (!others.length) {
+      // both kinds are at the place: show how the second set connects to the first
+      const exp = await this.execute(script, { pop: found[0].resultIds!.join(' ; '), phen: phens[1] }, 'connections');
+      const inSet = new Set(found[1].resultIds);
+      if (exp.resultIds?.some((id) => inSet.has(id))) parts.push(exp.text);
+      plan.push(`connections between them (query 26)`);
+    }
+    const all = [...ids];
+    return {
+      ...found[phens.indexOf(anchors[0])],
+      text: parts.join('\n'), intentId: 'connected_with_phenotype',
+      slots: { pop: anchorIds.join(' ; '), phen: others[0] ?? phens[1] },
+      resultIds: all, resultType: 'Population',
+      setLabel: `${phens.map(name).join(' and ')} populations connected at ${top.slots.loc ? this.index.labelOf(top.slots.loc) : 'that place'}`,
+      setBase: undefined, setFilters: undefined,
+      highlight: { populations: all, terms: top.slots.loc ? [top.slots.loc] : [] },
+      interpretation: [
+        { label: 'Asks', value: 'connected pairs' },
+        { label: 'Plan', value: [`${anchors.map(name).join(' and ')} populations ${where}${top.slots.loc ? ` ${this.index.labelOf(top.slots.loc)}` : ''}`, ...plan].join(' → ') },
+      ],
+    };
+  }
+
   private runIntent(intent: Intent, slots: Record<string, string>): Promise<Row[]> {
     if (intent.executor.kind === 'local') return this.executor.run(intent, slots);
     return withTimeout(this.opts.queryTimeoutMs ?? QUERY_TIMEOUT_MS, (signal) => this.executor.run(intent, slots, signal));
@@ -616,6 +669,16 @@ export class FlatmapChat {
     if (this.frame.form === 'how' && howPop && !sig.setRef) {
       const d = this.router.intent('describe_population');
       if (d) return this.execute(d, { pop: howPop.candidates[0].iri }, 'how');
+    }
+
+    // "connected preganglionic and postganglionic neurons terminating at the bladder": two phenotypes
+    // linked by connections. Ask the place question for each; the ones found there anchor the answer,
+    // the others are found through their direct connections to them (preganglionic neurons end in
+    // ganglia, not organs, so they only reach the bladder through the postganglionic ones)
+    const linkPhens = mentions.filter((m) => m.candidates[0].type === 'Phenotype').map((m) => m.candidates[0].iri);
+    if (linkPhens.length >= 2 && !onSet && /\b(?:connect(?:ed|s|ing|ion|ions)?|linked|pair(?:s|ed)?|synaps\w*|circuits?)\b/i.test(query)) {
+      const linked = await this.planConnectedPhenotypes(L, [...new Set(linkPhens)]);
+      if (linked) return linked;
     }
 
     // 7. Route
